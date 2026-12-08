@@ -18,15 +18,13 @@ emulator wrapper.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.0-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.1-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
 4. It asks before downloading the Zig compiler (about 100 MB, MIT license, from pypi.org; removed after the build),
    then builds the game from your copy, once (10 to 20 minutes on a 16-thread CPU). After that it starts straight
    into the game.
-5. **Playing with keyboard and mouse:** press **F1**, open **Controls** and set **Keyboard plays as** to
-   **Player 1** (see [Known issues](#known-issues)).
 
 Or use **[RecompLauncher](https://recomplauncher.com)**: drop in your disc image and press Play.
 
@@ -59,7 +57,7 @@ flowchart LR
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.0 |
+| | PlayStation 2 | TeKComps Punisher v1.0.1 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -126,8 +124,8 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Graphics | Graphics API | PCSX2's renderer on Direct3D 11 or Vulkan (they look and run the same here) | Direct3D 11 |
 | Graphics | Picture path | Copy (through the CPU, tested longest) or Direct (PCSX2 shows the picture itself, less lag) | Copy |
 | Graphics | Internal resolution | 2x to 8x the PS2's 640 x 448 | 3x (1920 x 1344) |
-| Graphics | HD textures | Sharp fonts and HUD from an HD pack (not included in v1.0.0) | On (does nothing without the pack) |
-| Graphics | HD level textures | Sharper walls, signs and floors from an HD pack (not included in v1.0.0) | On (does nothing without the pack) |
+| Graphics | HD textures | Sharp fonts and HUD from an HD pack (not included yet) | On (does nothing without the pack) |
+| Graphics | HD level textures | Sharper walls, signs and floors from an HD pack (not included yet) | On (does nothing without the pack) |
 | Graphics | Low latency | At most one frame waits for the screen, so the game answers sooner | On |
 | Graphics | Picture output | Vulkan: TeKComps' own output, needed for FSR 4 and frame generation | Normal |
 | Graphics | FSR 4 upscaling | AMD's AI upscaler (needs Picture output Vulkan, Picture path Copy) | Off |
@@ -139,7 +137,7 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Controls | Mouse acceleration | Always off: the mouse is read raw | Off |
 | Controls | Mouse look | Camera (the mouse turns Frank's own aim, 1:1) or Stick (acts as the right stick) | Camera |
 | Controls | Controller vibration | Player 1's controller vibrates | On |
-| Controls | Keyboard plays as | Which player the keyboard and mouse control | Nobody: set Player 1 (see Known issues) |
+| Controls | Keyboard plays as | Which player the keyboard and mouse control | Player 1 |
 | Controls | Keys | Set or add keys for every PS2 button (see below) | see below |
 | Audio | Volume | The game's own volume (not Windows') | 100% |
 | Audio | Mute in background | Silent while another window is in front | Off |
@@ -181,10 +179,10 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
-- **Keyboard and mouse start switched off on a new install.** v1.0.0's default settings say "Keyboard plays as:
-  Nobody". Press **F1**, open **Controls**, set **Keyboard plays as** to **Player 1** (or write `keyboard = 1` under
-  `[controls]` in `recompdata\game\settings.toml`). A controller works without this.
-- HD textures, an HD HUD/fonts and HD movies are not included in v1.0.0. Their switches show On, but they have
+- **Fixed in v1.0.1:** v1.0.0 started a new install with "Keyboard plays as: Nobody", so the keyboard and mouse did
+  nothing until it was changed in F1 > Controls. v1.0.1 starts with Player 1. Updating from v1.0.0 keeps your own
+  settings file: if your keyboard still does nothing, set **Keyboard plays as** to **Player 1** in F1 > Controls.
+- HD textures, an HD HUD/fonts and HD movies are not included yet. Their switches show On, but they have
   nothing to load, so they change nothing.
 - FSR 4 and frame generation were tested only on an AMD Radeon RX 9070 XT; other GPUs are untested.
 - Tested on one PC (Windows 11, 16 threads). Please report what happens on yours.
@@ -229,7 +227,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 3. The recompiler: `powershell -ExecutionPolicy Bypass -File tools\installer\build-recomp.ps1 -Out <build folder>`
 4. The SDK the player's PC builds against: `python -I tools\installer\make_sdk.py . PS2Recomp\out\win-release <sdk folder>`
 5. The launcher: `powershell -ExecutionPolicy Bypass -File tools\launcher\build-launcher.ps1`
-6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.0 --sdk <sdk folder>
+6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.1 --sdk <sdk folder>
    --recomp-exe <build folder>\ps2xRecomp\ps2_recomp.exe --launcher "tools\launcher\out\TeKComps Punisher.exe"
    --engine-files <folder> --python-zip <python-3.15.2-embed-amd64.zip>`. `--engine-files` is a folder with the
    prebuilt parts listed in `tools\rebuild\engine-files.sha256` (PCSX2 GS bridge, FSR DLLs, FFmpeg): the `engine\`
@@ -237,7 +235,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 was made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 and v1.0.1 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

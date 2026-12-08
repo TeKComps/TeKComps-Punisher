@@ -647,12 +647,12 @@ if(WIN32 AND PS2X_WINDOW_ICON AND EXISTS "${PS2X_WINDOW_ICON}")
     set(PS2X_ICON_RC_TEXT "GLFW_ICON ICON \"${PS2X_WINDOW_ICON_PATH}\"\n")
     if(PS2X_PRODUCT_NAME)
         string(APPEND PS2X_ICON_RC_TEXT
-            "1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
+            "1 VERSIONINFO\nFILEVERSION 1,0,1,0\nPRODUCTVERSION 1,0,1,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
             "  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n"
             "      VALUE \"CompanyName\", \"TeKComps\"\n"
             "      VALUE \"FileDescription\", \"${PS2X_PRODUCT_NAME}\"\n"
             "      VALUE \"ProductName\", \"${PS2X_PRODUCT_NAME}\"\n"
-            "      VALUE \"FileVersion\", \"1.0.0.0\"\n      VALUE \"ProductVersion\", \"1.0.0.0\"\n"
+            "      VALUE \"FileVersion\", \"1.0.1.0\"\n      VALUE \"ProductVersion\", \"1.0.1.0\"\n"
             "    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n")
     endif()
     file(CONFIGURE OUTPUT "${PS2X_WINDOW_ICON_RC}" CONTENT "${PS2X_ICON_RC_TEXT}")

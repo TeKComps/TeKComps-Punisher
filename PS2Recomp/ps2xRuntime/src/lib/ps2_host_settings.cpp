@@ -89,7 +89,7 @@ namespace ps2_host_settings
             "vibration_2 = true\n"
             "vibration_3 = true\n"
             "vibration_4 = true\n"
-            "keyboard = 0             # which player the keyboard plays as (with their controller): 1-4, 0 = nobody\n"
+            "keyboard = 1             # which player the keyboard plays as (with their controller): 1-4, 0 = nobody\n"
             "mouse = true             # the mouse looks around (right stick), left click R1, right click R3 (keyboard player)\n"
             "mouse_sensitivity = 1.25 # 0.05-20: higher = the view turns faster for the same mouse move\n"
             "mouse_aim_sensitivity = 0.6 # while aiming (right click): this times mouse_sensitivity (0.05-5)\n"
@@ -564,9 +564,9 @@ namespace ps2_host_settings
             s.multitapPort = multitap ? 1 : -1;
             for (int player = 0; player < 4; ++player)
                 reader.boolean("controls.vibration_" + std::to_string(player + 1), s.vibration[player]);
-            // which player the keyboard plays as (ps2_pad.cpp, VENDETTA_KEYBOARD): 1-4, 0 = nobody (the default, also
-            // when the line is missing; with no settings file at all the keyboard is player 1)
-            int keyboard = 0;
+            // which player the keyboard plays as (ps2_pad.cpp, VENDETTA_KEYBOARD): 1-4, 0 = nobody. Player 1 is the
+            // default (also when the line is missing, as with no settings file at all; v1.0.0 had 0 = nobody here)
+            int keyboard = 1;
             reader.integer("controls.keyboard", keyboard, 0, 4);
             fillSwitch("VENDETTA_KEYBOARD", std::to_string(keyboard));
             // TeKComps: the mouse (ps2_pad.cpp's FPS layout, ps2_host_input.cpp): mouse = false leaves the cursor alone
