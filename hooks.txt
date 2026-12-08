@@ -1,0 +1,2 @@
+# generated function address -> TeKComps handler (sync.py wraps every generated entry at that address)
+0x235958 tek_strtod

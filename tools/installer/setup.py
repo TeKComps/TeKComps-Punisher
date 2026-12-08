@@ -1,0 +1,1263 @@
+"""TeKComps setup: builds The Punisher from the player's own disc, once, on their PC (Dec 8, 2026: the RecompLauncher
+rules). Python 3.8+, standard library only (the release ships its own Python in tools\\python). Modeled on Wind Waker
+HD's tools/installer/setup.py. There is no separate installer: TeKComps Punisher.exe runs this with --json on its
+first start (and shows the progress), and RecompLauncher runs `TeKComps Punisher.exe --prepare` (its `prepare` step),
+which runs this without a window.
+
+The download holds no game files and no game code. The game is built from the player's own disc:
+  check the disc (.iso or .chd; serial, the game program's SHA-256, Redump) -> copy the game's files out of it ->
+  get the compiler (zig, pinned, SHA-256 checked; only with --allow-download) -> translate the game's code to C++
+  (ps2_recomp) -> compile it at low priority -> link it with the prebuilt engine (sdk\\) -> the game folder (+ the
+  achievement pictures and unlock sound from the player's disc).
+Everything is written in ONE data folder (RECOMPLAUNCHER_DATA, --data, or <program folder>\\recompdata). No AppData,
+Documents, registry, shortcuts or uninstall entry; no admin rights; no update check. Uninstall = delete the folder.
+Every step writes a checkpoint: an interrupted build continues where it stopped. The build marker
+(setup\\built.json) is written last, so a build cut short never looks finished.
+
+Output: --json lines for TeKComps Punisher.exe; otherwise RecompLauncher's lines ("progress 0.42 <text>", and
+"wrong-input game <reason>" when the disc is wrong), UTF-8, the reason printed last on a failure.
+
+Commands (python -I setup.py <command> --help):
+  check-pc   [--data DIR]          Windows, CPU, memory, free space, graphics card
+  check-game PATH                  is PATH The Punisher (USA)? (.iso, .chd, or a folder with the disc's files)
+  prepare    --game PATH [--data DIR] [--allow-download] [--hud] [--no-achievements] [--keep-compiler]
+             [--rebuild] [--fresh] [--jobs N]
+  verify     [--data DIR] [--fix]  every built file against setup\\files.sha256
+  report     [--data DIR]          a problem report with the user name, PC name and user folder masked
+"""
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))       # <root>\tools\installer
+ROOT = os.path.dirname(os.path.dirname(HERE))           # the program folder (a download or an install)
+GAMEDEF = json.load(open(os.path.join(HERE, 'punisher.json'), encoding='utf-8'))
+TOOLCHAINS = json.load(open(os.path.join(HERE, 'toolchains.json'), encoding='utf-8'))
+
+
+def _version():
+    p = os.path.join(ROOT, 'VERSION.txt')
+    return open(p, encoding='utf-8').read().strip() if os.path.exists(p) else 'dev'
+
+
+VERSION = _version()
+JSON = False
+LOG = None
+BELOW_NORMAL = 0x00004000
+CREATE_NO_WINDOW = 0x08000000
+
+
+class SetupError(Exception):
+    """An error with a plain explanation and what to try."""
+
+    def __init__(self, code, message, tips=()):
+        super().__init__(message)
+        self.code, self.message, self.tips = code, message, list(tips)
+
+
+# ---- output: --json lines for the program, plain text for a console ----------------------------------------------
+PROGRESS = {'n': 1, 'of': 1}
+
+
+def emit(kind, **kw):
+    kw['type'] = kind
+    if LOG:
+        LOG.write('%s  %s\n' % (time.strftime('%H:%M:%S'), json.dumps(kw, ensure_ascii=False)))
+        LOG.flush()
+    if PROGRESS.get('gone'):
+        return
+    try:
+        _emit_out(kind, kw)
+    except (OSError, ValueError):
+        # nobody reads the output any more (the window or launcher closed it): carry on, the log has everything
+        PROGRESS['gone'] = True
+        try:
+            sys.stdout = open(os.devnull, 'w')   # else Python's own flush at exit fails too (exit code 120)
+        except OSError:
+            pass
+        if LOG:
+            LOG.write('%s  (the output was closed; carrying on, this log keeps everything)\n' % time.strftime('%H:%M:%S'))
+            LOG.flush()
+
+
+def _emit_out(kind, kw):
+    if JSON:
+        sys.stdout.write('@@' + json.dumps(kw, ensure_ascii=False) + '\n')
+        sys.stdout.flush()
+        return
+    # RecompLauncher's format: "progress <0..1> <text>" lines; plain lines for the rest; the reason last on a failure
+    out = []
+    # the number never goes back (a step's sub-parts, like compile then link, each count from 0)
+    if kind == 'step':
+        PROGRESS['n'], PROGRESS['of'] = kw['n'], kw['of']
+        PROGRESS['last'] = max(PROGRESS.get('last', 0.0), (kw['n'] - 1) / max(1, kw['of']))
+        out.append('progress %.3f %s' % (PROGRESS['last'], kw['title']))
+    elif kind == 'progress':
+        part = kw.get('done', 0) / max(1, kw.get('total', 1))
+        v = (PROGRESS['n'] - 1 + min(1.0, part)) / max(1, PROGRESS['of'])
+        PROGRESS['last'] = max(PROGRESS.get('last', 0.0), v)
+        out.append('progress %.3f %s' % (PROGRESS['last'], kw.get('text', '')))
+    elif kind in ('info', 'warn'):
+        out.append(('' if kind == 'info' else 'WARNING: ') + kw['text'])
+    elif kind == 'error':
+        out += ['  - ' + t for t in kw.get('tips', [])]
+        if kw.get('code') in ('wrong-game', 'bad-version', 'not-ps2', 'not-iso', 'bad-disc', 'game-missing', 'chd-cd',
+                              'bad-chd', 'no-chd'):
+            out.append('wrong-input game ' + kw['message'])
+        out.append('ERROR: ' + kw['message'])
+    elif kind == 'done':
+        out.append('progress 1 ' + kw.get('text', 'Done.'))
+    elif kind == 'result':
+        out.append(json.dumps(kw, indent=1, ensure_ascii=False))
+    for line in out:
+        sys.stdout.buffer.write((line + '\n').encode('utf-8'))
+    sys.stdout.flush()
+
+
+def info(text):
+    emit('info', text=text)
+
+
+def open_log(dest):
+    global LOG
+    d = os.path.join(dest, 'logs')
+    os.makedirs(d, exist_ok=True)
+    LOG = open(os.path.join(d, 'setup-%s.log' % datetime.datetime.now().strftime('%Y-%m-%d-%H%M')), 'a',
+               encoding='utf-8')
+    LOG.write('==== TeKComps Punisher %s, %s, Python %s, %s\n' % (VERSION, platform.platform(), platform.python_version(),
+                                                                time.strftime('%Y-%m-%d %H:%M:%S')))
+
+
+def run(cmd, cwd=None, what=None, low_priority=False, env=None):
+    """Run a program; its output goes to the log. Raises SetupError on a non-zero exit."""
+    t = time.time()
+    if LOG:
+        LOG.write('$ %s\n' % subprocess.list2cmdline(cmd))
+        LOG.flush()
+    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                       creationflags=CREATE_NO_WINDOW | (BELOW_NORMAL if low_priority else 0))
+    out = p.stdout.decode('utf-8', 'replace')
+    if LOG:
+        LOG.write(out[-20000:] + '\n-> exit %d, %.1f s\n' % (p.returncode, time.time() - t))
+        LOG.flush()
+    if p.returncode != 0:
+        raise SetupError('command', '%s failed (exit %d).' % (what or os.path.basename(cmd[0]), p.returncode),
+                         ['The last lines of the log say why: use "Copy report" and send it to TeK.'])
+    return out
+
+
+def sha256_file(path, chunk=8 << 20):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+# ---- the PC --------------------------------------------------------------------------------------------------------
+class OSVERSIONINFOEXW(ctypes.Structure):
+    _fields_ = [('dwOSVersionInfoSize', wt.DWORD), ('dwMajorVersion', wt.DWORD), ('dwMinorVersion', wt.DWORD),
+                ('dwBuildNumber', wt.DWORD), ('dwPlatformId', wt.DWORD), ('szCSDVersion', wt.WCHAR * 128),
+                ('wServicePackMajor', wt.WORD), ('wServicePackMinor', wt.WORD), ('wSuiteMask', wt.WORD),
+                ('wProductType', wt.BYTE), ('wReserved', wt.BYTE)]
+
+
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [('dwLength', wt.DWORD), ('dwMemoryLoad', wt.DWORD), ('ullTotalPhys', ctypes.c_ulonglong),
+                ('ullAvailPhys', ctypes.c_ulonglong), ('ullTotalPageFile', ctypes.c_ulonglong),
+                ('ullAvailPageFile', ctypes.c_ulonglong), ('ullTotalVirtual', ctypes.c_ulonglong),
+                ('ullAvailVirtual', ctypes.c_ulonglong), ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+
+
+def windows_build():
+    v = OSVERSIONINFOEXW()
+    v.dwOSVersionInfoSize = ctypes.sizeof(v)
+    ctypes.WinDLL('ntdll').RtlGetVersion(ctypes.byref(v))
+    return v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber
+
+
+def free_bytes(path):
+    p = os.path.abspath(path)
+    while not os.path.exists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    free = ctypes.c_ulonglong(0)
+    ctypes.windll.kernel32.GetDiskFreeSpaceExW(ctypes.c_wchar_p(p), ctypes.byref(free), None, None)
+    return free.value
+
+
+def cpu_name():
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'HARDWARE\DESCRIPTION\System\CentralProcessor\0')
+        return winreg.QueryValueEx(k, 'ProcessorNameString')[0].strip()
+    except OSError:
+        return platform.processor()
+
+
+def gpu_names():
+    names = []
+    try:
+        import winreg
+        base = r'SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base)
+        for i in range(64):
+            try:
+                sub = winreg.EnumKey(k, i)
+            except OSError:
+                break
+            if not sub.isdigit():
+                continue
+            try:
+                n = winreg.QueryValueEx(winreg.OpenKey(k, sub), 'DriverDesc')[0]
+                if n and n not in names and 'Basic Display' not in n and 'Remote' not in n:
+                    names.append(n)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return names
+
+
+def d3d11_feature_level():
+    """The best Direct3D feature level of the default graphics card (0 = no Direct3D 11)."""
+    try:
+        d3d = ctypes.WinDLL('d3d11')
+    except OSError:
+        return 0
+    dev = ctypes.c_void_p()
+    fl = ctypes.c_uint()
+    ctx = ctypes.c_void_p()
+    hr = d3d.D3D11CreateDevice(None, 1, None, 0, None, 0, 7, ctypes.byref(dev), ctypes.byref(fl), ctypes.byref(ctx))
+    for p in (ctx, dev):
+        if p.value:  # IUnknown::Release (vtable slot 2)
+            vt = ctypes.cast(ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])(p)
+    return fl.value if hr == 0 else 0
+
+
+def vulkan_version():
+    try:
+        vk = ctypes.WinDLL('vulkan-1')
+        v = ctypes.c_uint32()
+        if vk.vkEnumerateInstanceVersion(ctypes.byref(v)) == 0:
+            return '%d.%d' % (v.value >> 22 & 0x7F, v.value >> 12 & 0x3FF)
+    except (OSError, AttributeError):
+        pass
+    return ''
+
+
+def check_pc(dest=None):
+    major, minor, build = windows_build()
+    is64 = platform.machine().endswith('64')
+    mem = MEMORYSTATUSEX()
+    mem.dwLength = ctypes.sizeof(mem)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
+    sse42 = bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(38))
+    fl = d3d11_feature_level()
+    vk = vulkan_version()
+    gpus = gpu_names()
+    need = GAMEDEF['disk_needed_bytes']
+    free = free_bytes(dest or default_data())
+    radeon_new = any(re.search(r'Radeon.*RX\s*(7\d{3}|9\d{3})', g, re.I) for g in gpus)
+    items = []
+
+    def item(name, ok, found, need_text, level='error'):
+        items.append({'name': name, 'ok': bool(ok), 'found': found, 'need': need_text,
+                      'level': 'ok' if ok else level})
+
+    win_ok = is64 and (major > 10 or (major == 10 and build >= 18363))
+    item('Windows', win_ok, 'Windows %s (build %d), %s' % ('11' if build >= 22000 else str(major), build,
+                                                            '64-bit' if is64 else '32-bit'),
+         'Windows 10 64-bit (version 1909 or later) or Windows 11')
+    item('Processor', sse42, cpu_name(), 'a 64-bit processor with SSE4.2 (most from 2009 on)')
+    item('Memory', mem.ullTotalPhys >= 4 << 30, '%.0f GB' % (mem.ullTotalPhys / (1 << 30)), '4 GB or more',
+         level='warn')
+    item('Free space', free >= need * 1.2, '%.1f GB free' % (free / 1e9),
+         '%.1f GB (with room to spare)' % (need * 1.2 / 1e9))
+    gfx_ok = fl >= 0xB000 or (vk and tuple(map(int, vk.split('.'))) >= (1, 2))
+    item('Graphics card', gfx_ok, ', '.join(gpus) or 'not found',
+         'Direct3D 11 (feature level 11_0) or Vulkan 1.2')
+    fsr = radeon_new and build >= 22000
+    item('FSR 4 and frame generation', fsr, 'available' if fsr else 'not on this card',
+         'Radeon RX 7000 / 9000 and Windows 11 (optional: the game runs without them)', level='note')
+    return {'items': items, 'ok': all(i['ok'] or i['level'] != 'error' for i in items),
+            'windows_build': build, 'd3d11_feature_level': hex(fl), 'vulkan': vk, 'cpu_threads': os.cpu_count()}
+
+
+def dest_warnings(dest):
+    w = []
+    d = os.path.abspath(dest)
+    od = [os.environ.get(k) for k in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')]
+    if any(o and os.path.normcase(d).startswith(os.path.normcase(o)) for o in od):
+        w.append('This folder is inside OneDrive: OneDrive would upload several GB and can lock files while the '
+                 'game runs. A folder outside OneDrive is better.')
+    pf = [os.environ.get(k) for k in ('ProgramFiles', 'ProgramFiles(x86)', 'SystemRoot')]
+    if any(p and os.path.normcase(d).startswith(os.path.normcase(p)) for p in pf):
+        w.append('This folder needs administrator rights. TeKComps installs without them: pick a folder in your '
+                 'user folder or on another drive.')
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, '.tekcomps-write-test')
+        open(probe, 'w').close()
+        os.remove(probe)
+    except OSError:
+        w.append('TeKComps can\'t write to this folder. Pick another one.')
+    return w
+
+
+# ---- the player's game --------------------------------------------------------------------------------------------
+class ChdHeader(ctypes.Structure):
+    # libchdr's chd_header (include/libchdr/chd.h), read only
+    _fields_ = [('length', ctypes.c_uint32), ('version', ctypes.c_uint32), ('flags', ctypes.c_uint32),
+                ('compression', ctypes.c_uint32 * 4), ('hunkbytes', ctypes.c_uint32), ('totalhunks', ctypes.c_uint32),
+                ('logicalbytes', ctypes.c_uint64), ('metaoffset', ctypes.c_uint64), ('mapoffset', ctypes.c_uint64),
+                ('md5', ctypes.c_uint8 * 16), ('parentmd5', ctypes.c_uint8 * 16), ('sha1', ctypes.c_uint8 * 20),
+                ('rawsha1', ctypes.c_uint8 * 20), ('parentsha1', ctypes.c_uint8 * 20), ('unitbytes', ctypes.c_uint32),
+                ('unitcount', ctypes.c_uint64), ('hunkcount', ctypes.c_uint32), ('mapentrybytes', ctypes.c_uint32),
+                ('rawmap', ctypes.c_void_p), ('obsolete', ctypes.c_uint32 * 4)]
+
+
+class ChdFile:
+    """A CHD disc image read through libchdr (BSD-3, tools\\installer\\libchdr.dll). PS2 DVD CHDs (chdman createdvd)
+    hold the plain 2048-byte sectors, so the rest of the installer reads it like an .iso."""
+
+    def __init__(self, path):
+        dll = os.path.join(HERE, 'libchdr.dll')
+        if not os.path.exists(dll):
+            raise SetupError('no-chd', 'This TeKComps download can\'t read .chd files (libchdr.dll is missing).',
+                             ['Use a plain .iso of your disc, or download TeKComps again.'])
+        self.lib = ctypes.CDLL(dll)
+        self.lib.chd_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        self.lib.chd_get_header.restype = ctypes.POINTER(ChdHeader)
+        self.lib.chd_get_header.argtypes = [ctypes.c_void_p]
+        self.lib.chd_read.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        self.lib.chd_close.argtypes = [ctypes.c_void_p]
+        self.h = ctypes.c_void_p()
+        # libchdr opens the file with the C library: a path in the system's code page (short 8.3 name if it has to)
+        enc = os.fsencode(path) if os.name != 'nt' else _ansi_path(path)
+        err = self.lib.chd_open(enc, 1, None, ctypes.byref(self.h))
+        if err != 0:
+            raise SetupError('bad-chd', 'This .chd file could not be opened (libchdr error %d).' % err,
+                             ['The file may be damaged or made by a newer chdman: make it again, or use an .iso.'])
+        hd = self.lib.chd_get_header(self.h).contents
+        self.hunk = hd.hunkbytes
+        self.size = hd.logicalbytes
+        self.unit = hd.unitbytes
+        self.rawsha1 = bytes(hd.rawsha1).hex()
+        if self.unit != 2048:
+            self.close()
+            raise SetupError('chd-cd', 'This .chd is a CD image (%d-byte sectors). The Punisher is a DVD.' % self.unit,
+                             ['Make the .chd from your DVD with "chdman createdvd", or use an .iso.'])
+        self.buf = ctypes.create_string_buffer(self.hunk)
+        self.cached = -1
+        self.pos = 0
+
+    def _hunk(self, n):
+        if n != self.cached:
+            err = self.lib.chd_read(self.h, n, self.buf)
+            if err != 0:
+                raise SetupError('bad-chd', 'This .chd file is damaged (hunk %d, libchdr error %d).' % (n, err),
+                                 ['Make the .chd again from your disc, or use an .iso.'])
+            self.cached = n
+        return self.buf.raw
+
+    def seek(self, pos, whence=0):
+        self.pos = pos if whence == 0 else (self.size + pos if whence == 2 else self.pos + pos)
+
+    def tell(self):
+        return self.pos
+
+    def read(self, n=-1):
+        if n < 0 or self.pos + n > self.size:
+            n = max(0, self.size - self.pos)
+        out = bytearray()
+        while n > 0:
+            h, off = divmod(self.pos, self.hunk)
+            take = min(n, self.hunk - off)
+            out += self._hunk(h)[off:off + take]
+            self.pos += take
+            n -= take
+        return bytes(out)
+
+    def close(self):
+        if self.h:
+            self.lib.chd_close(self.h)
+            self.h = ctypes.c_void_p()
+
+
+def _ansi_path(path):
+    """A path the C library's fopen can open: the system code page, else the short (8.3) name."""
+    try:
+        return path.encode('mbcs', 'strict')
+    except UnicodeEncodeError:
+        buf = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 32768):
+            return buf.value.encode('mbcs', 'replace')
+        return path.encode('mbcs', 'replace')
+
+
+def is_chd(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(8) == b'MComprHD'
+    except OSError:
+        return False
+
+
+class Iso:
+    """A PS2 DVD image (ISO 9660, 2048-byte sectors): a plain .iso, or a .chd through libchdr."""
+
+    def __init__(self, path):
+        self.chd = is_chd(path)
+        self.f = ChdFile(path) if self.chd else open(path, 'rb')
+        pvd = self.sector(16)
+        if pvd[1:6] != b'CD001':
+            self.f.seek(0, 2)
+            size = self.f.tell()
+            self.f.close()
+            raise SetupError('not-iso', 'This file is not a DVD image (.iso or .chd).',
+                             ['TeKComps needs an .iso or .chd of your own disc (2048-byte sectors). Images like '
+                              '.bin/.cue, .cso or .nrg need to be turned into an .iso first, or point TeKComps to a '
+                              'folder with the disc\'s files.' + (' (This file is %.1f GB.)' % (size / 1e9) if size else '')])
+        root = pvd[156:190]
+        self.root = (struct.unpack('<I', root[2:6])[0], struct.unpack('<I', root[10:14])[0])
+
+    def sector(self, n, count=1):
+        self.f.seek(n * 2048)
+        return self.f.read(count * 2048)
+
+    def readdir(self, lba, size):
+        d = self.sector(lba, (size + 2047) // 2048)[:size]
+        i = 0
+        out = []
+        while i < len(d):
+            ln = d[i]
+            if ln == 0:
+                i = (i // 2048 + 1) * 2048
+                continue
+            r = d[i:i + ln]
+            name = r[33:33 + r[32]]
+            if name not in (b'\x00', b'\x01'):
+                out.append((name.decode('latin1').split(';')[0], struct.unpack('<I', r[2:6])[0],
+                            struct.unpack('<I', r[10:14])[0], bool(r[25] & 2)))
+            i += ln
+        return out
+
+    def find(self, name):
+        for n, lba, size, isdir in self.readdir(*self.root):
+            if n.upper() == name.upper() and not isdir:
+                return lba, size
+        return None
+
+    def read_file(self, name):
+        e = self.find(name)
+        if not e:
+            return None
+        self.f.seek(e[0] * 2048)
+        return self.f.read(e[1])
+
+    def walk(self, lba=None, size=None, path=''):
+        if lba is None:
+            lba, size = self.root
+        for n, l, s, isdir in self.readdir(lba, size):
+            p = n if not path else path + '/' + n
+            if isdir:
+                yield from self.walk(l, s, p)
+            else:
+                yield p, l, s
+
+    def close(self):
+        self.f.close()
+
+
+REGIONS = [('SLUS', 'USA'), ('SCUS', 'USA'), ('SLES', 'European'), ('SCES', 'European'), ('SLPM', 'Japanese'),
+           ('SLPS', 'Japanese'), ('SCPS', 'Japanese'), ('SLKA', 'Korean'), ('SCKA', 'Korean'), ('SLAJ', 'Asian')]
+
+
+def serial_from_cnf(cnf):
+    m = re.search(r'BOOT2\s*=\s*cdrom0:\\?([A-Z]{4})_(\d{3})\.(\d{2})', cnf.replace('/', '\\'), re.I)
+    if not m:
+        return None, None
+    serial = '%s-%s%s' % (m.group(1).upper(), m.group(2), m.group(3))
+    elf = '%s_%s.%s' % (m.group(1).upper(), m.group(2), m.group(3))
+    return serial, elf
+
+
+def redump_check(path, iso):
+    """The whole image against Redump (punisher.json "redump"). Returns the matching dump's name for the USA disc,
+    None for an unknown image; raises a one-line SetupError for a known other version."""
+    if iso.chd:
+        sha1, size = iso.f.rawsha1, iso.f.size     # chdman stores the SHA-1 of the plain sectors (= the .iso's)
+    else:
+        size = os.path.getsize(path)
+        known_sizes = {d['size'] for d in GAMEDEF.get('redump', [])}
+        if size not in known_sizes:
+            return None
+        h = hashlib.sha1()
+        done = 0
+        last = 0
+        with open(path, 'rb') as f:
+            while True:
+                b = f.read(8 << 20)
+                if not b:
+                    break
+                h.update(b)
+                done += len(b)
+                if time.time() - last > 0.25:
+                    last = time.time()
+                    emit('progress', done=done, total=size, text='Checking your disc image: %d of %d MB' %
+                         (done >> 20, size >> 20))
+        sha1 = h.hexdigest()
+    for d in GAMEDEF.get('redump', []):
+        if d['sha1'] == sha1 and d['size'] == size:
+            if d['serial'] == GAMEDEF['serial']:
+                return '%s v%s (Redump %d)' % (d['name'], d['version'], d['redump'])
+            raise SetupError('wrong-game', 'This is the %s version of The Punisher%s. TeKComps needs the USA one, %s.'
+                             % (d['name'], ' (%s)' % d['serial'] if d['serial'] else '', GAMEDEF['serial']),
+                             ['Use a disc image made from your own USA disc of The Punisher (%s).' % GAMEDEF['serial']])
+    return None
+
+
+def check_game(path):
+    """Is this The Punisher (USA)? Returns a dict; raises SetupError with a plain message if not."""
+    want = GAMEDEF['serial']
+    if not path or not os.path.exists(path):
+        raise SetupError('game-missing', 'That file or folder was not found.', ['Choose your disc image again.'])
+    is_dir = os.path.isdir(path)
+    iso = None
+    try:
+        if is_dir:
+            cnf_p = os.path.join(path, 'SYSTEM.CNF')
+            cnf = open(cnf_p, 'rb').read().decode('latin1') if os.path.exists(cnf_p) else None
+        else:
+            iso = Iso(path)
+            raw = iso.read_file('SYSTEM.CNF')
+            cnf = raw.decode('latin1') if raw else None
+        if not cnf:
+            raise SetupError('not-ps2', 'This is not a PS2 game disc (it has no SYSTEM.CNF).',
+                             ['Choose the disc image (.iso) you made from your own The Punisher disc, or the folder '
+                              'with its files.'])
+        serial, elf = serial_from_cnf(cnf)
+        if not serial:
+            raise SetupError('not-ps2', 'This disc does not say which game it is (SYSTEM.CNF has no BOOT2 line).',
+                             ['Choose the disc image of The Punisher (USA), %s.' % want])
+        if serial != want:
+            region = dict(REGIONS).get(serial[:4], '')
+            same_game = serial in GAMEDEF.get('other_versions', {})
+            if same_game:
+                msg = 'This is the %s version of The Punisher (%s).' % (GAMEDEF['other_versions'][serial], serial)
+            elif region:
+                msg = 'This is a different game or version: a %s disc, %s.' % (region, serial)
+            else:
+                msg = 'This is a different game: %s.' % serial
+            raise SetupError('wrong-game', msg + ' TeKComps needs The Punisher, USA version, %s.' % want,
+                             ['Use a disc image made from your own USA disc of The Punisher (%s).' % want])
+        if is_dir:
+            ep = os.path.join(path, elf)
+            data = open(ep, 'rb').read() if os.path.exists(ep) else None
+        else:
+            data = iso.read_file(elf)
+        if not data:
+            raise SetupError('bad-disc', 'The game program (%s) is missing from this disc.' % elf,
+                             ['The disc image may be incomplete: make it again from your disc.'])
+        h = hashlib.sha256(data).hexdigest().upper()
+        if h != GAMEDEF['elf_sha256'].upper():
+            raise SetupError('bad-version', 'This is The Punisher (USA), but its game program is different from the '
+                             'one TeKComps knows (%s, %d bytes).' % (h[:16], len(data)),
+                             ['The disc image may be damaged or modified: make it again from your own disc.',
+                              'Patched or translated versions are not supported.'])
+        if is_dir:
+            missing = [n for n in GAMEDEF['disc_must_have'] if not os.path.exists(os.path.join(path, n))]
+        else:
+            names = {p.upper() for p, _l, _s in iso.walk()}
+            missing = [n for n in GAMEDEF['disc_must_have'] if n.upper() not in names and
+                       not any(x.startswith(n.upper() + '/') for x in names)]
+        if missing:
+            raise SetupError('bad-disc', 'Files are missing from this disc: %s.' % ', '.join(missing),
+                             ['The disc image may be incomplete: make it again from your disc.'])
+        verified = redump_check(path, iso) if not is_dir else None
+        kind = 'folder' if is_dir else ('.chd disc image' if iso.chd else 'disc image')
+        r = {'ok': True, 'serial': serial, 'title': GAMEDEF['title'] + ' (USA)', 'elf_sha256': h, 'source': kind,
+             'verified': bool(verified), 'verified_name': verified or ''}
+        if is_dir:
+            r['note'] = 'A folder can\'t be checked against Redump; the game program was checked.'
+        elif not verified:
+            r['note'] = ('This image does not match the verified Redump dump of the USA disc (it may be damaged or '
+                         'trimmed). The game program is right, so TeKComps will try it.')
+            emit('warn', text=r['note'])
+        return r
+    finally:
+        if iso:
+            iso.close()
+
+
+def extract_disc(src, disc_dir):
+    """Copy the disc's files to disc_dir (resumable: a file already there with the right size is kept)."""
+    os.makedirs(disc_dir, exist_ok=True)
+    if os.path.isdir(src):
+        items = []
+        for root, _d, files in os.walk(src):
+            for fn in files:
+                p = os.path.join(root, fn)
+                rel = os.path.relpath(p, src)
+                if rel.split(os.sep)[0].lower() in ('mc0', 'mc1'):
+                    continue
+                items.append((rel, p, os.path.getsize(p)))
+        total = sum(s for _r, _p, s in items) or 1
+        done = 0
+        for rel, p, s in items:
+            out = os.path.join(disc_dir, rel)
+            if not (os.path.exists(out) and os.path.getsize(out) == s):
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                shutil.copyfile(p, out + '.part')
+                os.replace(out + '.part', out)
+            done += s
+            emit('progress', done=done, total=total, text='Copying the game\'s files: %d of %d MB' %
+                 (done >> 20, total >> 20))
+        return
+    iso = Iso(src)
+    try:
+        items = list(iso.walk())
+        total = sum(s for _p, _l, s in items) or 1
+        done = 0
+        last = 0
+        for rel, lba, size in items:
+            out = os.path.join(disc_dir, *rel.split('/'))
+            if os.path.exists(out) and os.path.getsize(out) == size:
+                done += size
+                continue
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            iso.f.seek(lba * 2048)
+            left = size
+            with open(out + '.part', 'wb') as o:
+                while left:
+                    b = iso.f.read(min(left, 8 << 20))
+                    if not b:
+                        raise SetupError('bad-disc', 'The disc image ends too early (%s).' % rel,
+                                         ['The disc image may be incomplete: make it again from your disc.'])
+                    o.write(b)
+                    left -= len(b)
+                    done += len(b)
+                    if time.time() - last > 0.25:
+                        last = time.time()
+                        emit('progress', done=done, total=total,
+                             text='Copying the game\'s files: %d of %d MB' % (done >> 20, total >> 20))
+            os.replace(out + '.part', out)
+        emit('progress', done=total, total=total, text='Copying the game\'s files: %d MB' % (total >> 20))
+    finally:
+        iso.close()
+
+
+# ---- downloads ----------------------------------------------------------------------------------------------------
+def download(item, dest_dir, label):
+    """Download a pinned file (url, sha256, size): resumes, retries 3 times, never uses a file with the wrong hash."""
+    os.makedirs(dest_dir, exist_ok=True)
+    out = os.path.join(dest_dir, item['file'])
+    if os.path.exists(out) and sha256_file(out) == item['sha256']:
+        info('%s: already downloaded and checked.' % label)
+        return out
+    part = out + '.part'
+    for attempt in (1, 2):   # a wrong hash: delete and download once more
+        tries = 0
+        while True:
+            have = os.path.getsize(part) if os.path.exists(part) else 0
+            if have > item['size']:
+                os.remove(part)
+                have = 0
+            if have == item['size']:
+                break
+            req = urllib.request.Request(item['url'], headers={'User-Agent': 'TeKComps-installer/' + VERSION})
+            if have:
+                req.add_header('Range', 'bytes=%d-' % have)
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    if have and r.status != 206:
+                        have = 0   # the server ignored the range: start again
+                    with open(part, 'ab' if have else 'wb') as f:
+                        last = 0
+                        got = have
+                        while True:
+                            b = r.read(1 << 20)
+                            if not b:
+                                break
+                            f.write(b)
+                            got += len(b)
+                            if time.time() - last > 0.25:
+                                last = time.time()
+                                emit('progress', done=got, total=item['size'],
+                                     text='%s: %d of %d MB' % (label, got >> 20, item['size'] >> 20))
+                tries = 0
+            except (urllib.error.URLError, OSError, TimeoutError) as e:
+                tries += 1
+                if LOG:
+                    LOG.write('download error (%s, try %d): %s\n' % (item['url'], tries, e))
+                if tries > 3:
+                    raise SetupError('download', 'The download stopped (%s).' % label,
+                                     ['Check your internet connection and press Retry: the download continues '
+                                      'where it stopped.'])
+                emit('warn', text='The download stopped; trying again in %d s (%d of 3).' % (5 * tries, tries))
+                time.sleep(5 * tries)
+        h = sha256_file(part)
+        if h == item['sha256']:
+            os.replace(part, out)
+            emit('progress', done=item['size'], total=item['size'], text='%s: done, checked' % label)
+            return out
+        os.remove(part)
+        if LOG:
+            LOG.write('wrong SHA-256 for %s: %s (want %s)\n' % (item['url'], h, item['sha256']))
+        if attempt == 1:
+            emit('warn', text='%s: the download was damaged; downloading it again.' % label)
+    raise SetupError('download-hash', '%s: the downloaded file is not the expected one (its fingerprint is wrong).'
+                     % label, ['Press Retry. If it happens again, the file on the server may have changed: use '
+                               '"Copy report" and send it to TeK.'])
+
+
+# ---- the data folder ------------------------------------------------------------------------------------------------
+# Everything TeKComps writes goes in ONE data folder: RECOMPLAUNCHER_DATA when RecompLauncher starts it (or --data),
+# else <program folder>\recompdata (the same name RecompLauncher uses, so both find the same build). Inside it:
+#   game\    the built game exe + the engine files beside it; settings.toml, achievements, screenshots
+#   disc\    the game's files copied from the player's disc (the game reads them here; saves in disc\mc0, disc\mc1)
+#   setup\   install state, the build marker, downloads, the compiler, work files (removed after the build)
+#   logs\    a log per run
+# Nothing is written anywhere else: no AppData, Documents, registry, shortcuts or "Installed apps" entry.
+def default_data():
+    d = os.environ.get('RECOMPLAUNCHER_DATA')
+    return os.path.abspath(d) if d else os.path.join(ROOT, 'recompdata')
+
+
+def setup_dir(dest, *parts):
+    return os.path.join(dest, 'setup', *parts)
+
+
+class State:
+    def __init__(self, dest):
+        self.path = setup_dir(dest, 'install-state.json')
+        self.d = json.load(open(self.path, encoding='utf-8')) if os.path.exists(self.path) else {}
+        self.d.setdefault('steps', {})
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(self.d, f, indent=1)
+        os.replace(tmp, self.path)
+
+    def done(self, step):
+        return self.d['steps'].get(step) == 'done'
+
+    def mark(self, step, status):
+        self.d['steps'][step] = status
+        self.save()
+
+
+def build_id():
+    """Changes whenever what the build makes changes: the program version + the recipe files."""
+    h = hashlib.sha256(VERSION.encode())
+    for p in (os.path.join(HERE, 'punisher.json'), os.path.join(HERE, 'toolchains.json'),
+              os.path.join(ROOT, 'sdk', 'build.json'), os.path.join(ROOT, 'tools', 'recomp', 'config.toml'),
+              os.path.join(ROOT, 'tools', 'recomp', 'hooks.txt')):
+        if os.path.exists(p):
+            h.update(open(p, 'rb').read())
+    return h.hexdigest()[:16]
+
+
+def marker_path(dest):
+    return setup_dir(dest, 'built.json')
+
+
+def already_built(dest, opts):
+    m = marker_path(dest)
+    exe = os.path.join(dest, 'game', GAMEDEF['exe_name'])
+    if not (os.path.exists(m) and os.path.exists(exe)):
+        return False
+    try:
+        d = json.load(open(m, encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    want = {k: opts[k] for k in ('achievements', 'hud')}
+    return d.get('build') == build_id() and d.get('options') == want
+
+
+# ---- install steps --------------------------------------------------------------------------------------------------
+def get_zig(dest, allow_download=True):
+    z = TOOLCHAINS['zig']
+    tc = setup_dir(dest, 'toolchain', z['folder'])
+    exe = os.path.join(tc, *z['exe'].split('/'))
+    if os.path.exists(exe) and os.path.exists(os.path.join(tc, '.complete')):
+        info('The compiler is already here (%s).' % z['name'])
+        return exe
+    if not allow_download:
+        raise SetupError('needs-download', 'Building the game needs the zig compiler: a one-time download of %d MB '
+                         'from pypi.org (about 1-3 minutes).' % (z['size'] >> 20),
+                         ['Start TeKComps Punisher.exe and say Yes to the download, or in RecompLauncher tick '
+                          '"Download the compiler" on the setup screen.'])
+    whl = download(z, setup_dir(dest, 'downloads'), 'Downloading the compiler (%s, once)' % z['name'])
+    info('Unpacking the compiler...')
+    if os.path.exists(tc):
+        shutil.rmtree(tc)
+    with zipfile.ZipFile(whl) as zf:
+        members = [m for m in zf.namelist() if m.startswith(z['zip_prefix'])]
+        for i, m in enumerate(members):
+            zf.extract(m, tc)
+            if i % 200 == 0:
+                emit('progress', done=i, total=len(members), text='Unpacking the compiler: %d of %d files' %
+                     (i, len(members)))
+    open(os.path.join(tc, '.complete'), 'w').close()
+    os.remove(whl)   # 100 MB: the unpacked compiler is kept, the download is not
+    return exe
+
+
+def zig_env(dest):
+    env = dict(os.environ)
+    cache = setup_dir(dest, 'toolchain', 'zig-cache')
+    env['ZIG_GLOBAL_CACHE_DIR'] = cache
+    env['ZIG_LOCAL_CACHE_DIR'] = cache
+    return env
+
+
+def translate(dest):
+    """Game code: ps2_recomp (twice: the main list, then the three functions it misses), then into the runner."""
+    py = sys.executable
+    rc = os.path.join(ROOT, 'tools', 'recomp')
+    scripts = os.path.join(ROOT, 'tools', 'scripts')
+    work = setup_dir(dest, 'work')
+    if os.path.exists(work):
+        shutil.rmtree(work)
+    rdir = os.path.join(work, 'recomp')
+    os.makedirs(rdir)
+    for n in ('config.toml', 'functions_map_tek.csv'):
+        shutil.copy2(os.path.join(rc, n), rdir)
+    shutil.copy2(os.path.join(dest, 'disc', GAMEDEF['elf']), rdir)
+    exe = os.path.join(rc, 'ps2_recomp.exe')
+    emit('progress', done=0, total=4, text='Translating the game\'s code (1 of 4)')
+    run([exe, 'config.toml'], cwd=rdir, what='Translating the game\'s code')
+    emit('progress', done=1, total=4, text='Translating the missing functions (2 of 4)')
+    run([py, '-I', os.path.join(scripts, 'make_missing_functions.py'), '--add-rows',
+         os.path.join(rdir, 'functions_map_tek.csv'), os.path.join(rdir, 'functions_map_missing.csv')])
+    cfg = open(os.path.join(rdir, 'config.toml'), encoding='utf-8').read()
+    cfg = cfg.replace('ghidra_output = "functions_map_tek.csv"', 'ghidra_output = "functions_map_missing.csv"')
+    cfg = cfg.replace('output = "./gen/"', 'output = "./gen-missing/"')
+    open(os.path.join(rdir, 'config-missing.toml'), 'w', encoding='utf-8').write(cfg)
+    run([exe, 'config-missing.toml'], cwd=rdir, what='Translating the missing functions')
+    ov = os.path.join(work, 'overrides')
+    shutil.copytree(os.path.join(rc, 'overrides'), ov)
+    run([py, '-I', os.path.join(scripts, 'make_missing_functions.py'), os.path.join(rdir, 'gen-missing'),
+         os.path.join(ov, 'punisher_missing_functions.cpp')])
+    emit('progress', done=2, total=4, text='Putting the code together (3 of 4)')
+    gen = os.path.join(work, 'gen')
+    os.makedirs(os.path.join(gen, 'include'))
+    os.makedirs(os.path.join(gen, 'src', 'runner'))
+    run([py, '-I', os.path.join(scripts, 'sync_runner.py'), os.path.join(rdir, 'gen'), gen, ov,
+         os.path.join(rc, 'hooks.txt')], what='Putting the code together')
+    run([py, '-I', os.path.join(scripts, 'make_mmi_fix_overrides.py'), os.path.join(gen, 'src', 'runner'),
+         os.path.join(gen, 'src', 'runner', 'punisher_mmi_fixes.cpp')])
+    shutil.rmtree(rdir)   # the raw output is in the runner now
+    emit('progress', done=4, total=4, text='The game\'s code is ready')
+    return gen
+
+
+def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
+    """Compile the generated code with the SDK's exact recipe (build.json) and link it with the prebuilt engine."""
+    sdk = os.path.join(ROOT, 'sdk')
+    b = json.load(open(os.path.join(sdk, 'build.json'), encoding='utf-8'))
+    zig = get_zig(dest, allow_download)
+    env = zig_env(dest)
+    obj = setup_dir(dest, 'work', 'obj')
+    os.makedirs(obj, exist_ok=True)
+    fwd = lambda p: p.replace('\\', '/')
+
+    def sub(s):
+        return s.replace('{sdk}', fwd(sdk)).replace('{gen}', fwd(gen)).replace('{obj}', fwd(obj))
+
+    cxx = [zig, 'c++'] + b['target']
+    hxx = os.path.join(obj, 'cmake_pch.hxx')
+    with open(hxx, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('/* generated by TeKComps setup (as CMake) */\n\n#pragma clang system_header\n#ifdef __cplusplus\n')
+        for h in b['pch']['headers']:
+            f.write('#include "%s"\n' % sub(h))
+        f.write('#endif // __cplusplus\n')
+    with open(hxx + '.cxx', 'w', encoding='utf-8', newline='\n') as f:
+        f.write('/* generated by TeKComps setup (as CMake) */\n')
+    pch = hxx + '.pch'
+    use_pch = ['-Xclang', '-include-pch', '-Xclang', fwd(pch), '-Xclang', '-include', '-Xclang', fwd(hxx)]
+    emit('progress', done=0, total=1, text='Compiling the game: preparing (the first time the compiler also '
+                                           'prepares its own libraries: a minute or two)')
+    run(cxx + [sub(x) for x in b['pch']['flags']] + [sub(b['gen_include'])] +
+        ['-Xclang', '-emit-pch', '-Xclang', '-include', '-Xclang', fwd(hxx), '-x', 'c++-header', '-o', fwd(pch),
+         '-c', fwd(hxx + '.cxx')], what='Preparing the compile', low_priority=True, env=env)
+
+    runner = os.path.join(gen, 'src', 'runner')
+    files = sorted(fwd(os.path.join(runner, n)) for n in os.listdir(runner)
+                   if n.endswith('.cpp') and n != 'vu1_compiled.cpp')
+    files += [sub(t) for t in b['unity']['tail']]
+    n = b['unity']['batch']
+    batches = [files[i:i + n] for i in range(0, len(files), n)]
+    jobsl = []
+    for i, bl in enumerate(batches):
+        u = os.path.join(obj, 'unity_%d_cxx.cxx' % i)
+        text = '/* generated by TeKComps setup (as CMake) */\n\n' + ''.join(
+            '/* NOLINTNEXTLINE(bugprone-suspicious-include,misc-include-cleaner) */\n#include "%s"\n\n' % p for p in bl)
+        open(u, 'w', encoding='utf-8', newline='\n').write(text)
+        jobsl.append((cxx + [sub(x) for x in b['unity']['flags']] + [sub(b['gen_include'])] + use_pch +
+                      ['-o', fwd(u + '.obj'), '-c', fwd(u)], u + '.obj'))
+    for s in b['separate']:
+        o = os.path.join(obj, os.path.basename(sub(s['src'])) + '.obj')
+        jobsl.append((cxx + [sub(x) for x in s['flags']] + [sub(b['gen_include'])] + use_pch +
+                      ['-o', fwd(o), '-c', sub(s['src'])], o))
+
+    total = len(jobsl)
+    done = [0]
+    errors = []
+    lock = threading.Lock()
+    t0 = time.time()
+    queue = list(jobsl)
+
+    def worker():
+        while True:
+            with lock:
+                if not queue or errors:
+                    return
+                cmd, o = queue.pop(0)
+            if os.path.exists(o):
+                os.remove(o)
+            try:
+                run(cmd, what='Compiling part %s' % os.path.basename(o), low_priority=True, env=env)
+            except SetupError as e:
+                with lock:
+                    errors.append(e)
+                return
+            with lock:
+                done[0] += 1
+                el = time.time() - t0
+                left = el / done[0] * (total - done[0])
+                emit('progress', done=done[0], total=total,
+                     text='Compiling the game: part %d of %d (about %s left)' % (done[0], total, nice_time(left)))
+
+    threads = [threading.Thread(target=worker) for _ in range(max(1, jobs))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+    info('Compiled %d parts in %s with %d at a time.' % (total, nice_time(time.time() - t0), jobs))
+
+    emit('progress', done=0, total=1, text='Linking the game')
+    rsp = os.path.join(obj, 'link.rsp')
+    objs = [fwd(o) for _c, o in jobsl] + [sub(x) for x in b['link']['objects']]
+    with open(rsp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(' '.join('"%s"' % a if ' ' in a else a for a in objs + [sub(x) for x in b['link']['libs']]))
+    tmp_exe = exe_out + '.part.exe'
+    os.makedirs(os.path.dirname(exe_out), exist_ok=True)
+    run(cxx + b['link']['flags'] + ['@' + fwd(rsp), '-o', fwd(tmp_exe)] + b['link']['after'],
+        what='Linking the game', low_priority=True, env=env)
+    os.replace(tmp_exe, exe_out)
+    for extra in (tmp_exe[:-4] + '.pdb', exe_out[:-4] + '.part.pdb'):
+        if os.path.exists(extra):
+            os.remove(extra)
+    emit('progress', done=1, total=1, text='The game is built')
+
+
+def nice_time(s):
+    s = int(s + 0.5)
+    if s < 60:
+        return '%d s' % s
+    return '%d min %02d s' % (s // 60, s % 60)
+
+
+def make_game_folder(dest):
+    """The engine files next to the game exe (from the program's engine\\ folder). A file the player owns
+    (settings.toml once it exists, saves) is never overwritten: the shipped settings are only the default."""
+    src = os.path.join(ROOT, 'engine')
+    game = os.path.join(dest, 'game')
+    files = [os.path.join(r, f) for r, _d, fs in os.walk(src) for f in fs]
+    for i, s in enumerate(files):
+        rel = os.path.relpath(s, src)
+        o = os.path.join(game, rel)
+        if rel.lower() == 'settings.toml' and os.path.exists(o):
+            continue
+        os.makedirs(os.path.dirname(o), exist_ok=True)
+        shutil.copy2(s, o + '.part')
+        os.replace(o + '.part', o)
+        if i % 20 == 0:
+            emit('progress', done=i, total=len(files), text='Setting up the game folder: %d of %d files' % (i, len(files)))
+
+
+def make_achievements(dest):
+    scripts = os.path.join(ROOT, 'tools', 'scripts')
+    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+         os.path.join(scripts, 'achievements', 'make-achievement-assets.ps1'), '-Data', os.path.join(dest, 'disc', 'DATA'),
+         '-Game', os.path.join(dest, 'game'), '-Python', sys.executable,
+         '-Work', setup_dir(dest, 'work', 'achievements')],
+        what='Making the achievement pictures and sound', low_priority=True)
+
+
+def make_hud(dest, jobs):
+    """The HD HUD and fonts (textures-hud): pictures from the player's own game, made sharp on this PC."""
+    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+         os.path.join(ROOT, 'tools', 'scripts', 'hud', 'make-hud.ps1'), '-Data', dest, '-Python', sys.executable],
+        what='Making the HD HUD', low_priority=False)
+
+
+# files the player owns: never in files.sha256, never replaced
+def is_player_file(rel):
+    r = rel.replace('\\', '/').lower()
+    return (r.startswith('disc/') or r == 'game/settings.toml' or r == 'game/imgui.ini'
+            or r.startswith('game/tekcomps/achievements.txt') or r.startswith('game/screenshots/')
+            or r.startswith('setup/') or r.startswith('logs/') or r.startswith('game/pcsx2-data/')
+            or r.startswith('game/benchmark') or r.startswith('game/tekcomps/pc-words')
+            or r.startswith('game/tekcomps/text-swaps') or r.startswith('game/shadercache/')
+            or r.startswith('game/mc0/') or r.startswith('game/mc1/'))
+
+
+def write_file_list(dest):
+    lines = []
+    for r, _d, fs in os.walk(dest):
+        for f in fs:
+            p = os.path.join(r, f)
+            rel = os.path.relpath(p, dest)
+            if is_player_file(rel) or '__pycache__' in rel:
+                continue
+            lines.append('%s %s' % (sha256_file(p), rel.replace('\\', '/')))
+    with open(setup_dir(dest, 'files.sha256'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(sorted(lines, key=lambda l: l.split(' ', 1)[1])) + '\n')
+    return len(lines)
+
+
+def prepare(a):
+    """Build the game from the player's copy into the data folder (RecompLauncher's `prepare` step, and the first start
+    of TeKComps Punisher.exe). Never asks anything: what it may do comes from its arguments."""
+    dest = os.path.abspath(a.data or default_data())
+    os.makedirs(dest, exist_ok=True)
+    open_log(dest)
+    opts = {'game': os.path.abspath(a.game) if a.game else '', 'hud': bool(a.hud),
+            'achievements': not a.no_achievements}
+    if not a.rebuild and already_built(dest, opts):
+        emit('step', n=1, of=1, key='done', title='Already built')
+        emit('progress', done=1, total=1, text='Already built')
+        emit('done', exe=os.path.join(dest, 'game', GAMEDEF['exe_name']), minutes=0, text='Already built.')
+        return
+    if not opts['game']:
+        raise SetupError('game-missing', 'No disc image was given (--game).', ['Choose your disc image (.iso or .chd).'])
+    if os.path.exists(marker_path(dest)):
+        os.remove(marker_path(dest))   # a build that is cut short must never look finished
+    free = free_bytes(dest)
+    if free < GAMEDEF['disk_needed_bytes']:
+        raise SetupError('disk-space', 'Not enough free space: the build needs about %.1f GB on this drive and %.1f GB '
+                         'is free.' % (GAMEDEF['disk_needed_bytes'] / 1e9, free / 1e9),
+                         ['Free up some space (or move the game to another drive) and start again.'])
+    st = State(dest)
+    if a.fresh:
+        st.d = {'steps': {}}
+    if st.d.get('options', {}).get('game') != opts['game'] or st.d.get('build') != build_id():
+        st.d['steps'] = {}   # another disc image or another TeKComps version: build again from the start
+    st.d['options'] = opts
+    st.d['version'] = VERSION
+    st.d['build'] = build_id()
+    st.save()
+    jobs = a.jobs or max(1, (os.cpu_count() or 2) // 2)
+    exe = os.path.join(dest, 'game', GAMEDEF['exe_name'])
+    steps = [('check', 'Checking your game'), ('disc', 'Copying the game\'s files'),
+             ('compiler', 'Getting the compiler'), ('translate', 'Translating the game\'s code'),
+             ('build', 'Compiling the game (the longest step)'), ('folder', 'Setting up the game folder')]
+    if opts['achievements']:
+        steps.append(('achievements', 'Making the achievement pictures and sound from your disc'))
+    if opts['hud']:
+        steps.append(('hud', 'Making the HD HUD and fonts from your disc'))
+    steps.append(('finish', 'Finishing'))
+    t_all = time.time()
+    gen = setup_dir(dest, 'work', 'gen')
+    for i, (key, title) in enumerate(steps, 1):
+        emit('step', n=i, of=len(steps), key=key, title=title)
+        if st.done(key) and key not in ('check', 'finish'):
+            info('Already done.')
+            continue
+        st.mark(key, 'running')
+        t = time.time()
+        if key == 'check':
+            r = check_game(opts['game'])
+            info('%s, %s, checked%s.' % (r['title'], r['serial'],
+                                         ': matches the verified Redump dump (%s)' % r['verified_name']
+                                         if r['verified'] else ''))
+        elif key == 'disc':
+            extract_disc(opts['game'], os.path.join(dest, 'disc'))
+            if sha256_file(os.path.join(dest, 'disc', GAMEDEF['elf'])).upper() != GAMEDEF['elf_sha256'].upper():
+                raise SetupError('bad-disc', 'The copied game program is damaged.', ['Start the setup again.'])
+        elif key == 'compiler':
+            get_zig(dest, a.allow_download)
+        elif key == 'translate':
+            gen = translate(dest)
+        elif key == 'build':
+            if not os.path.exists(os.path.join(gen, 'src', 'runner')):
+                gen = translate(dest)
+            compile_and_link(dest, gen, jobs, exe, a.allow_download)
+        elif key == 'folder':
+            make_game_folder(dest)
+        elif key == 'achievements':
+            make_achievements(dest)
+        elif key == 'hud':
+            make_hud(dest, jobs)
+        elif key == 'finish':
+            finish(dest, opts, a.keep_compiler)
+        st.mark(key, 'done')
+        if LOG:
+            LOG.write('step %s done in %.1f s\n' % (key, time.time() - t))
+    emit('done', exe=exe, minutes=round((time.time() - t_all) / 60, 1), text='The Punisher is ready.')
+
+
+def finish(dest, opts, keep_compiler=False):
+    shutil.rmtree(setup_dir(dest, 'work'), ignore_errors=True)   # generated code and objects: made again by a rebuild
+    if not keep_compiler:
+        shutil.rmtree(setup_dir(dest, 'toolchain'), ignore_errors=True)   # ~300 MB; downloaded again for a rebuild
+    shutil.rmtree(setup_dir(dest, 'downloads'), ignore_errors=True)
+    n = write_file_list(dest)
+    with open(setup_dir(dest, 'install.json'), 'w', encoding='utf-8') as f:
+        json.dump({'version': VERSION, 'build': build_id(), 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
+                   'game': opts['game'], 'exe': 'game/' + GAMEDEF['exe_name'], 'files': n, 'options': opts}, f, indent=1)
+    # written last: the game counts as built only once everything above is done
+    with open(marker_path(dest), 'w', encoding='utf-8') as f:
+        json.dump({'build': build_id(), 'version': VERSION,
+                   'options': {k: opts[k] for k in ('achievements', 'hud')}}, f, indent=1)
+
+
+# ---- repair, verify, report ---------------------------------------------------------------------------------------
+def verify(a):
+    dest = os.path.abspath(a.data or default_data())
+    lst = setup_dir(dest, 'files.sha256')
+    if not os.path.exists(lst):
+        raise SetupError('not-installed', 'The game has not been built in this folder yet.', ['Start the setup first.'])
+    bad = []
+    lines = open(lst, encoding='utf-8').read().splitlines()
+    for i, line in enumerate(lines):
+        h, rel = line.split(' ', 1)
+        p = os.path.join(dest, rel)
+        if not os.path.exists(p):
+            bad.append(('missing', rel))
+        elif sha256_file(p) != h:
+            bad.append(('changed', rel))
+        emit('progress', done=i + 1, total=len(lines), text='Checking files: %d of %d' % (i + 1, len(lines)))
+    emit('result', checked=len(lines), problems=[{'what': w, 'file': f} for w, f in bad])
+    if bad and a.fix:
+        open_log(dest)
+        for _w, f in bad:
+            if f.startswith('game/') and os.path.exists(os.path.join(ROOT, 'engine', f[5:])):
+                shutil.copy2(os.path.join(ROOT, 'engine', f[5:]), os.path.join(dest, f))
+                info('fixed: ' + f)
+            else:
+                emit('warn', text='Can\'t fix %s here: build the game again (hold Shift when starting).' % f)
+    return 0 if not bad else 1
+
+
+def report(a):
+    dest = os.path.abspath(a.data or default_data())
+    parts = ['TeKComps Punisher %s problem report (%s)' % (VERSION, time.strftime('%Y-%m-%d %H:%M'))]
+    try:
+        pc = check_pc(dest)
+        parts.append('Windows build %s, %s, %d threads, %s' % (pc['windows_build'], cpu_name(), pc['cpu_threads'],
+                                                             ', '.join(gpu_names())))
+        parts.append('Direct3D 11: %s, Vulkan: %s' % (pc['d3d11_feature_level'], pc['vulkan'] or 'none'))
+    except Exception as e:  # noqa: BLE001
+        parts.append('PC check failed: %s' % e)
+    st = setup_dir(dest, 'install-state.json')
+    if os.path.exists(st):
+        parts.append('Install state: ' + open(st, encoding='utf-8').read())
+    logs = os.path.join(dest, 'logs')
+    if os.path.isdir(logs) and os.listdir(logs):
+        n = sorted(os.listdir(logs))[-1]
+        lines = open(os.path.join(logs, n), encoding='utf-8', errors='replace').read().splitlines()
+        parts.append('--- last lines of %s ---' % n)
+        parts += lines[-60:]
+    text = '\n'.join(parts)
+    user = os.environ.get('USERNAME', '')
+    home = os.path.expanduser('~')
+    pcname = os.environ.get('COMPUTERNAME', '')
+    for s, r in ((home, r'C:\Users\<user>'), (home.replace('\\', '/'), 'C:/Users/<user>'), (user, '<user>'),
+                 (pcname, '<pc>')):
+        if s and len(s) > 1:
+            text = re.sub(re.escape(s), lambda _m, r=r: r, text, flags=re.I)
+    emit('result', report=text)
+    if not JSON:
+        print(text)
+    return 0
+
+
+def main(argv):
+    global JSON
+    ap = argparse.ArgumentParser(prog='setup.py', description='TeKComps setup for %s' % GAMEDEF['title'])
+    ap.add_argument('--json', action='store_true', help='progress as JSON lines (for TeKComps Punisher.exe)')
+    sp = ap.add_subparsers(dest='cmd', required=True)
+    p = sp.add_parser('check-pc')
+    p.add_argument('--data')
+    p = sp.add_parser('check-game')
+    p.add_argument('path')
+    p = sp.add_parser('prepare')
+    p.add_argument('--game', default='')
+    p.add_argument('--data', default='')
+    p.add_argument('--allow-download', action='store_true', help='the player agreed to download the compiler')
+    p.add_argument('--hud', action='store_true', help='also make the HD HUD from the disc (Real-ESRGAN, Vulkan)')
+    p.add_argument('--no-achievements', action='store_true')
+    p.add_argument('--keep-compiler', action='store_true')
+    p.add_argument('--rebuild', action='store_true', help='build again even if it is already built')
+    p.add_argument('--fresh', action='store_true', help='forget the steps of an earlier, unfinished run')
+    p.add_argument('--jobs', type=int, default=0)
+    p = sp.add_parser('verify')
+    p.add_argument('--data', default='')
+    p.add_argument('--fix', action='store_true')
+    p = sp.add_parser('report')
+    p.add_argument('--data', default='')
+    p = sp.add_parser('data-check')
+    p.add_argument('data')
+    a = ap.parse_args(argv)
+    JSON = a.json
+    try:
+        if a.cmd == 'check-pc':
+            emit('result', **check_pc(a.data or default_data()))
+        elif a.cmd == 'check-game':
+            emit('result', **check_game(a.path))
+        elif a.cmd == 'data-check':
+            emit('result', data=os.path.abspath(a.data), warnings=dest_warnings(a.data),
+                 free_gb=round(free_bytes(a.data) / 1e9, 1), need_gb=round(GAMEDEF['disk_needed_bytes'] * 1.2 / 1e9, 1))
+        elif a.cmd == 'prepare':
+            prepare(a)
+        elif a.cmd == 'verify':
+            return verify(a)
+        elif a.cmd == 'report':
+            return report(a)
+        return 0
+    except SetupError as e:
+        emit('error', code=e.code, message=e.message, tips=e.tips)
+        return 2
+    except Exception as e:  # noqa: BLE001
+        if LOG:
+            LOG.write(traceback.format_exc())
+        emit('error', code='unexpected', message='Something went wrong: %s' % e,
+             tips=['Start the setup again: it continues where it stopped.',
+                   'If it happens again, send TeK the log from the data folder\'s logs\\.'])
+        return 3
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

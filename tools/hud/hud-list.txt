@@ -1,0 +1,40 @@
+# TeKComps HD HUD: the game pictures (PCSX2 dump names) made sharp on the player's PC, and the Real-ESRGAN model for each.
+# art = realesrgan-x4plus-anime (line art: skull, frame, ammo); photo = realesrgan-x4plus (the bars). Names only: no game data.
+# Chosen Dec 5-6, 2026 from a Crackhouse dump (claude-work\polish-2026-12-05\hud-hd); 4x, used as they come out.
+art 10aa3f68217fbd7e-a31d7692a97a5250-00001a13.png
+art 6e23e407dae2e8e8-e2527d4985f9da4-00001953.png
+art 6f1f640f53a9033b-a31d7692a97a5250-00001a13.png
+art 70fe5aedbfa395bb-a31d7692a97a5250-00001a13.png
+art 72bf4651b880b2ab-e2527d4985f9da4-00001953.png
+art 808844f8de8415a8-788b355fa9ae7b60-00001993.png
+art 83f689d9e40aba63-a31d7692a97a5250-00001a13.png
+art aedc84d4b777b51a-e2527d4985f9da4-00001953.png
+art cdb0225f220324df-b40b5947d405e60e-00001593.png
+art d6f4635f43510926-a31d7692a97a5250-00001a13.png
+art e91090735e68fee1-e2527d4985f9da4-00001953.png
+photo 193fb3a63d99b795-2f4c7e80e5865424-00001213.png
+photo 20620e513cb6e031-ae2bbcf49e362ffd-000015d3.png
+photo 28a08c76eec65cd2-1c43c245125b893f-000015d3.png
+photo 3406a2a7210de025-1c43c245125b893f-000015d3.png
+photo 3657df356f6d984b-1c43c245125b893f-000015d3.png
+photo 3bfbeeae5cd57153-ae2bbcf49e362ffd-000015d3.png
+photo 45602f79b23d98e5-ae2bbcf49e362ffd-000015d3.png
+photo 4af199d18b93b1b-ae2bbcf49e362ffd-000015d3.png
+photo 4fa5937dfcaabcd9-ae2bbcf49e362ffd-000015d3.png
+photo 4fd0cd5f0842a01f-ae2bbcf49e362ffd-000015d3.png
+photo 522f367a2db5aebb-ae2bbcf49e362ffd-000015d3.png
+photo 53a1a29f57815c4b-ae2bbcf49e362ffd-000015d3.png
+photo 5d092ce32f4c7a48-ae2bbcf49e362ffd-000015d3.png
+photo 6d8acaba6a42e457-ae2bbcf49e362ffd-000015d3.png
+photo 6f348941b519181b-2f4c7e80e5865424-00001213.png
+photo 74c23a672a3940c9-1c43c245125b893f-000015d3.png
+photo 7537d6013750bb30-2f4c7e80e5865424-00001213.png
+photo 75d4599dc997c31d-ae2bbcf49e362ffd-000015d3.png
+photo 7f93c3f6ccaf834e-1c43c245125b893f-000015d3.png
+photo 8b6199f21413e410-1c43c245125b893f-000015d3.png
+photo 8bb9f4ee07e9af59-2f4c7e80e5865424-00001213.png
+photo 90688395ed1a4711-ae2bbcf49e362ffd-000015d3.png
+photo ac476777e7dc02a9-ae2bbcf49e362ffd-000015d3.png
+photo ce8cd90b135e2270-1c43c245125b893f-000015d3.png
+photo d6d664f7498586c3-ae2bbcf49e362ffd-000015d3.png
+photo f51404485a4058f2-ae2bbcf49e362ffd-000015d3.png

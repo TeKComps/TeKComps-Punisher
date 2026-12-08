@@ -1,0 +1,49 @@
+# The game's settings. A settings program writes this file; you can also edit it by hand.
+# A VENDETTA_* switch set in the environment wins over a line here.
+
+[display]
+mode = "borderless"      # "window" or "borderless" (a frameless window the size of the screen)
+screen = 1               # which screen: 1 = the main one
+maximised = true         # start maximised (window only)
+fullscreen_width = 0     # these three: only with the test switch VENDETTA_WINDOW=fullscreen
+fullscreen_height = 0
+refresh_rate = "automatic" # "automatic" (the screen's rate when it suits the game's 60 frames a
+                         # second, else the smoothest rate it has), "smoothest" (the highest multiple of 60 Hz),
+                         # 0 = the screen's own (no switch), or a number such as 60 or 120
+vsync = true             # wait for the screen before showing each picture (no tearing)
+shape = "widescreen"     # "widescreen" (matches at 16:9 with more of the arena; menus and movies 4:3),
+                         # "4:3" (as on the PS2, bars at the sides) or "stretch" (fill the window)
+
+[graphics]
+renderer = "gpu"         # "gpu" (the graphics card) or "cpu"
+scale = 16               # how much sharper than the PS2: 1, 2, 4, 8 or 16 (16: four times its detail)
+filter = "fsr"           # scaling to the window: "fsr", "smooth" or "blocky"
+sharpening = 75          # 0-100, with "fsr"
+sharp_2d = true          # the HUD, text and menus in the same detail as the 3-D (as PCSX2 upscales them); false = as on the PS2
+high_poly = true         # every wrestler and arena at full detail in every match; false = as on the PS2
+                         # (lower-detail wrestlers and arenas in 3- and 4-fighter matches)
+camera = "vendetta"      # the camera in matches: "vendetta" (the game's own), "nomercy" (WWF No Mercy's
+                         # style) or "wk2" (Wrestle Kingdom 2's style)
+
+[sound]
+volume = 100             # 0-100
+reverb = true            # the echo the PS2's sound chip adds in matches
+
+[controls]
+multitap = true          # up to 4 players (a multitap in port 2, as on the PS2); false = 2 controllers
+vibration_1 = true       # each player's controller vibrates (Xbox-style / XInput controllers)
+vibration_2 = true
+vibration_3 = true
+vibration_4 = true
+keyboard = 0             # which player the keyboard plays as (with their controller): 1-4, 0 = nobody
+
+[gameplay]
+unlock_all = false       # every wrestler, attire, arena and picture for every player, with or without a save.
+                         # The save itself is not changed (false = what the save has unlocked)
+match_speed = "vendetta" # how fast the fight plays: "vendetta" (the game's own) or "nomercy" (WWF No Mercy's
+                         # pace, 0.86); intros, menus and the end of a match keep the game's own speed
+custom_speed = false     # true = custom_match_speed instead of match_speed
+custom_match_speed = 1.000 # 0.750-1.250: 1.000 = the game's own speed, lower = slower
+
+[updates]
+check_on_open = true     # check for a new version when the game or the settings program starts

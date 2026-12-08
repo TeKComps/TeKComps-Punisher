@@ -1,0 +1,538 @@
+// TeKComps Punisher.exe: the one program the player starts (TeKComps, Dec 8, 2026; RecompLauncher rules).
+//
+// There is no separate installer. This program:
+//  - plays: when the game is built (<data>\setup\built.json + <data>\game\The Punisher (TeKComps).exe), it starts the
+//    game with the same arguments (e.g. --settings), waits for it and returns its exit code;
+//  - sets up, the first time (or when Shift is held while it starts): asks for the player's own disc image (.iso or
+//    .chd; or --game <path>), checks it (serial, game program, Redump), asks before downloading the compiler (size and
+//    time shown), builds with a progress window, then plays;
+//  - --prepare [--game <path>] [--data <dir>] [--allow-download] [...]: RecompLauncher's `prepare` step. No window,
+//    never asks: it runs tools\installer\setup.py and passes its "progress 0.4 ..." lines and exit code through.
+// <data> = RECOMPLAUNCHER_DATA, or --data, or <this program's folder>\recompdata. Nothing is written anywhere else.
+// No admin rights (the manifest says asInvoker), no registry, no update check (the game skips its own when
+// RECOMPLAUNCHER=1).
+#define WIN32_LEAN_AND_MEAN
+#define UNICODE
+#define _UNICODE
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <string>
+#include <vector>
+
+static const wchar_t *kTitle = L"TeKComps: The Punisher";
+static const wchar_t *kGameExe = L"The Punisher (TeKComps).exe";
+
+static std::wstring g_install, g_data, g_python, g_setup;
+
+// ---- small helpers ------------------------------------------------------------------------------------------------
+static std::wstring exeFolder()
+{
+    std::wstring p(32768, L'\0');
+    p.resize(GetModuleFileNameW(nullptr, &p[0], (DWORD)p.size()));
+    return p.substr(0, p.find_last_of(L"\\/"));
+}
+
+static bool fileExists(const std::wstring &p)
+{
+    const DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static std::wstring quoteArg(const std::wstring &a)
+{
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos)
+        return a;
+    std::wstring o = L"\"";
+    size_t bs = 0;
+    for (wchar_t c : a)
+    {
+        if (c == L'\\') { ++bs; continue; }
+        if (c == L'"') { o.append(bs * 2 + 1, L'\\'); o += c; bs = 0; continue; }
+        o.append(bs, L'\\'); bs = 0; o += c;
+    }
+    o.append(bs * 2, L'\\');
+    return o + L"\"";
+}
+
+static std::wstring joinArgs(const std::vector<std::wstring> &args)
+{
+    std::wstring s;
+    for (const auto &a : args) { if (!s.empty()) s += L' '; s += quoteArg(a); }
+    return s;
+}
+
+static std::wstring utf8ToWide(const std::string &s)
+{
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+// a tiny reader for setup.py's flat JSON lines ("@@{...}"): string and number fields by name
+static std::string jsonField(const std::string &j, const std::string &key)
+{
+    const std::string k = "\"" + key + "\":";
+    size_t p = j.find(k);
+    if (p == std::string::npos) return {};
+    p += k.size();
+    while (p < j.size() && j[p] == ' ') ++p;
+    if (p >= j.size()) return {};
+    if (j[p] != '"')
+    {
+        size_t e = j.find_first_of(",}", p);
+        return j.substr(p, e - p);
+    }
+    std::string out;
+    for (++p; p < j.size() && j[p] != '"'; ++p)
+    {
+        if (j[p] != '\\' || p + 1 >= j.size()) { out += j[p]; continue; }
+        const char c = j[++p];
+        if (c == 'n') out += '\n';
+        else if (c == 't') out += '\t';
+        else if (c == 'u' && p + 4 < j.size())
+        {
+            unsigned v = std::stoul(j.substr(p + 1, 4), nullptr, 16);
+            p += 4;
+            if (v < 0x80) out += (char)v;
+            else if (v < 0x800) { out += (char)(0xC0 | (v >> 6)); out += (char)(0x80 | (v & 0x3F)); }
+            else { out += (char)(0xE0 | (v >> 12)); out += (char)(0x80 | ((v >> 6) & 0x3F)); out += (char)(0x80 | (v & 0x3F)); }
+        }
+        else out += c;
+    }
+    return out;
+}
+
+static std::wstring jsonTips(const std::string &j)
+{
+    // "tips": ["a", "b"]
+    std::wstring out;
+    size_t p = j.find("\"tips\":");
+    if (p == std::string::npos) return out;
+    p = j.find('[', p);
+    size_t e = j.find(']', p);
+    while (p != std::string::npos && p < e)
+    {
+        size_t s = j.find('"', p);
+        if (s == std::string::npos || s > e) break;
+        std::string item = jsonField("{\"x\":" + j.substr(s), "x");
+        out += L"\n• " + utf8ToWide(item);
+        size_t q = s + 1;
+        while (q < j.size() && !(j[q] == '"' && j[q - 1] != '\\')) ++q;
+        p = q + 1;
+    }
+    return out;
+}
+
+// ---- running setup.py -----------------------------------------------------------------------------------------------
+struct Child
+{
+    PROCESS_INFORMATION pi{};
+    HANDLE out = nullptr;
+    HANDLE job = nullptr;
+};
+
+static bool startSetup(const std::vector<std::wstring> &args, bool capture, Child &c, bool inheritStd)
+{
+    std::wstring cmd = quoteArg(g_python) + L" -I " + quoteArg(g_setup) + L" " + joinArgs(args);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    HANDLE wr = nullptr;
+    if (capture)
+    {
+        CreatePipe(&c.out, &wr, &sa, 0);
+        SetHandleInformation(c.out, HANDLE_FLAG_INHERIT, 0);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = wr;
+        si.hStdError = wr;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    else if (inheritStd)
+    {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    }
+    // a job: Cancel (or this program closing) ends setup.py and the compilers it started
+    c.job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(c.job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    const BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                                   nullptr, g_install.c_str(), &si, &c.pi);
+    if (wr) CloseHandle(wr);
+    if (!ok) return false;
+    AssignProcessToJobObject(c.job, c.pi.hProcess);
+    ResumeThread(c.pi.hThread);
+    return true;
+}
+
+static DWORD waitChild(Child &c)
+{
+    WaitForSingleObject(c.pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(c.pi.hProcess, &code);
+    CloseHandle(c.pi.hProcess);
+    CloseHandle(c.pi.hThread);
+    if (c.out) CloseHandle(c.out);
+    if (c.job) CloseHandle(c.job);
+    c = Child{};
+    return code;
+}
+
+// runs setup.py --json <args> to the end; returns the last result/error line
+static std::string runSetupJson(const std::vector<std::wstring> &args, DWORD &code)
+{
+    Child c;
+    std::vector<std::wstring> a = {L"--json"};
+    a.insert(a.end(), args.begin(), args.end());
+    if (!startSetup(a, true, c, false)) { code = 9009; return {}; }
+    std::string all, last;
+    char buf[4096];
+    DWORD n;
+    while (ReadFile(c.out, buf, sizeof(buf), &n, nullptr) && n) all.append(buf, n);
+    code = waitChild(c);
+    size_t p = 0;
+    while ((p = all.find("@@", p)) != std::string::npos)
+    {
+        size_t e = all.find('\n', p);
+        std::string line = all.substr(p + 2, e == std::string::npos ? std::string::npos : e - p - 2);
+        const std::string t = jsonField(line, "type");
+        if (t == "result" || t == "error") last = line;
+        p = e == std::string::npos ? all.size() : e;
+    }
+    return last;
+}
+
+// ---- the progress window ------------------------------------------------------------------------------------------
+enum { WM_SETUP_LINE = WM_APP + 1, WM_SETUP_END, ID_CANCEL = 100 };
+struct Progress
+{
+    HWND wnd = nullptr, step = nullptr, text = nullptr, bar = nullptr, cancel = nullptr;
+    Child child;
+    std::string error;
+    bool done = false, cancelled = false;
+    DWORD code = 0;
+};
+static Progress *g_prog = nullptr;
+
+static DWORD WINAPI readerThread(void *)
+{
+    std::string pending;
+    char buf[4096];
+    DWORD n;
+    while (ReadFile(g_prog->child.out, buf, sizeof(buf), &n, nullptr) && n)
+    {
+        pending.append(buf, n);
+        size_t e;
+        while ((e = pending.find('\n')) != std::string::npos)
+        {
+            std::string line = pending.substr(0, e);
+            pending.erase(0, e + 1);
+            if (line.rfind("@@", 0) == 0)
+                SendMessageW(g_prog->wnd, WM_SETUP_LINE, 0, (LPARAM)&line);
+        }
+    }
+    g_prog->code = waitChild(g_prog->child);
+    PostMessageW(g_prog->wnd, WM_SETUP_END, 0, 0);
+    return 0;
+}
+
+static LRESULT CALLBACK progressProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m)
+    {
+    case WM_SETUP_LINE:
+    {
+        const std::string &j = (*(std::string *)l).substr(2);
+        const std::string t = jsonField(j, "type");
+        if (t == "step")
+        {
+            std::wstring s = L"Step " + utf8ToWide(jsonField(j, "n")) + L" of " + utf8ToWide(jsonField(j, "of")) +
+                             L": " + utf8ToWide(jsonField(j, "title"));
+            SetWindowTextW(g_prog->step, s.c_str());
+            SetWindowTextW(g_prog->text, L"");
+            SendMessageW(g_prog->bar, PBM_SETPOS, 0, 0);
+        }
+        else if (t == "progress")
+        {
+            const double done = atof(jsonField(j, "done").c_str()), total = atof(jsonField(j, "total").c_str());
+            SendMessageW(g_prog->bar, PBM_SETPOS, total > 0 ? (WPARAM)(1000.0 * done / total) : 0, 0);
+            SetWindowTextW(g_prog->text, utf8ToWide(jsonField(j, "text")).c_str());
+        }
+        else if (t == "info" || t == "warn")
+            SetWindowTextW(g_prog->text, utf8ToWide(jsonField(j, "text")).c_str());
+        else if (t == "error")
+            g_prog->error = j;
+        else if (t == "done")
+            g_prog->done = true;
+        return 0;
+    }
+    case WM_SETUP_END:
+        DestroyWindow(h);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(w) == ID_CANCEL) PostMessageW(h, WM_CLOSE, 0, 0);
+        return 0;
+    case WM_CLOSE:
+        if (MessageBoxW(h, L"Stop now? The next start continues where it left off.", kTitle,
+                        MB_YESNO | MB_ICONQUESTION) == IDYES)
+        {
+            g_prog->cancelled = true;
+            TerminateJobObject(g_prog->child.job, 1);
+        }
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static bool runPrepareWindow(const std::vector<std::wstring> &args, std::wstring &message)
+{
+    Progress p;
+    g_prog = &p;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = progressProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.lpszClassName = L"TeKCompsSetup";
+    RegisterClassW(&wc);
+    const UINT dpi = GetDpiForSystem();
+    auto S = [dpi](int v) { return MulDiv(v, (int)dpi, 96); };
+    RECT r{0, 0, S(560), S(170)};
+    AdjustWindowRect(&r, WS_CAPTION | WS_SYSMENU, FALSE);
+    p.wnd = CreateWindowW(L"TeKCompsSetup", L"TeKComps: preparing The Punisher (only this once)",
+                          WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
+                          r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
+    NONCLIENTMETRICSW ncm{sizeof(ncm)};
+    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+    ncm.lfMessageFont.lfHeight = -S(15);
+    HFONT font = CreateFontIndirectW(&ncm.lfMessageFont);
+    p.step = CreateWindowW(L"STATIC", L"Starting...", WS_CHILD | WS_VISIBLE, S(16), S(14), S(528), S(24), p.wnd, nullptr, inst, nullptr);
+    p.bar = CreateWindowW(PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE, S(16), S(44), S(528), S(22), p.wnd, nullptr, inst, nullptr);
+    p.text = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, S(16), S(74), S(528), S(24), p.wnd, nullptr, inst, nullptr);
+    HWND note = CreateWindowW(L"STATIC", L"You can keep using your PC: the build runs at low priority.", WS_CHILD | WS_VISIBLE,
+                              S(16), S(104), S(400), S(24), p.wnd, nullptr, inst, nullptr);
+    p.cancel = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, S(444), S(128), S(100), S(30),
+                             p.wnd, (HMENU)(INT_PTR)ID_CANCEL, inst, nullptr);
+    for (HWND c : {p.step, p.text, note, p.cancel}) SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(p.bar, PBM_SETRANGE32, 0, 1000);
+    std::vector<std::wstring> a = {L"--json"};
+    a.insert(a.end(), args.begin(), args.end());
+    if (!startSetup(a, true, p.child, false))
+    {
+        DestroyWindow(p.wnd);
+        message = L"TeKComps could not start its setup (tools\\python is missing). Download TeKComps again.";
+        return false;
+    }
+    ShowWindow(p.wnd, SW_SHOW);
+    CreateThread(nullptr, 0, readerThread, nullptr, 0, nullptr);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    DeleteObject(font);
+    g_prog = nullptr;
+    if (p.cancelled) { message = L"Stopped. The next start continues where it left off."; return false; }
+    if (p.done && p.code == 0) return true;
+    message = p.error.empty() ? L"The setup stopped (code " + std::to_wstring(p.code) + L")."
+                              : utf8ToWide(jsonField(p.error, "message")) + jsonTips(p.error);
+    message += L"\n\nThe log is in " + g_data + L"\\logs.";
+    return false;
+}
+
+// ---- first start --------------------------------------------------------------------------------------------------
+static std::wstring pickDisc()
+{
+    wchar_t file[32768] = L"";
+    OPENFILENAMEW of{};
+    of.lStructSize = sizeof(of);
+    of.lpstrFilter = L"Disc images (*.iso, *.chd)\0*.iso;*.chd\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = 32768;
+    of.lpstrTitle = L"Choose your disc image of The Punisher (USA, SLUS-20864)";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    return GetOpenFileNameW(&of) ? std::wstring(file) : std::wstring();
+}
+
+static bool builtAlready()
+{
+    return fileExists(g_data + L"\\setup\\built.json") && fileExists(g_data + L"\\game\\" + kGameExe);
+}
+
+static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::wstring> &extra)
+{
+    if (game.empty())
+    {
+        if (MessageBoxW(nullptr,
+                        L"TeKComps: The Punisher is an unofficial fan-made PC version. It contains no game files, no "
+                        L"game code and no BIOS.\n\nTo play, you need your own copy of The Punisher (PS2, USA, "
+                        L"SLUS-20864): a disc image (.iso or .chd) made from your own disc. TeKComps builds the game "
+                        L"on this PC from your copy, once.\n\nChoose your disc image now?",
+                        kTitle, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK)
+            return false;
+    }
+    std::string res;
+    for (;;)
+    {
+        if (game.empty()) game = pickDisc();
+        if (game.empty()) return false;
+        DWORD code = 0;
+        HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+        res = runSetupJson({L"check-game", game}, code);
+        SetCursor(old);
+        if (jsonField(res, "type") == "result") break;
+        std::wstring msg = res.empty() ? L"TeKComps could not check this file (its setup did not start)."
+                                       : utf8ToWide(jsonField(res, "message")) + jsonTips(res);
+        if (MessageBoxW(nullptr, (msg + L"\n\nChoose another file?").c_str(), kTitle, MB_YESNO | MB_ICONWARNING) != IDYES)
+            return false;
+        game.clear();
+    }
+    const bool verified = jsonField(res, "verified") == "true";
+    std::wstring found = L"Your disc: The Punisher (USA), SLUS-20864, checked." +
+                         std::wstring(verified ? L"\nIt matches the verified Redump dump (" +
+                                                     utf8ToWide(jsonField(res, "verified_name")) + L")." : L"");
+    const std::wstring note = utf8ToWide(jsonField(res, "note"));
+    if (!note.empty()) found += L"\n" + note;
+    std::vector<std::wstring> args = {L"prepare", L"--game", game, L"--data", g_data};
+    if (rebuild) args.push_back(L"--rebuild");
+    args.insert(args.end(), extra.begin(), extra.end());
+    const bool haveCompiler = GetFileAttributesW((g_data + L"\\setup\\toolchain").c_str()) != INVALID_FILE_ATTRIBUTES;
+    const std::wstring ask = found +
+        (haveCompiler ? L"\n\nBuild the game now? It takes a few minutes, only this once."
+                      : L"\n\nTo build the game, TeKComps downloads the zig compiler once: 98 MB from pypi.org "
+                        L"(1-3 minutes), checked by its SHA-256 and removed after the build. Then it builds the game: "
+                        L"a few minutes, only this once.\n\nDownload the compiler and build now?");
+    if (MessageBoxW(nullptr, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return false;
+    args.push_back(L"--allow-download");
+    std::wstring message;
+    if (!runPrepareWindow(args, message))
+    {
+        MessageBoxW(nullptr, message.c_str(), kTitle, MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    MessageBoxW(nullptr, (L"The Punisher is ready.\n\nYour saves and settings are in " + g_data +
+                          L"\nIn the game, F1 opens the settings. To build the game again, hold Shift while "
+                          L"starting TeKComps Punisher.").c_str(),
+                kTitle, MB_OK | MB_ICONINFORMATION);
+    return true;
+}
+
+static int play(const std::vector<std::wstring> &args)
+{
+    const std::wstring dir = g_data + L"\\game";
+    std::wstring cmd = quoteArg(dir + L"\\" + kGameExe);
+    if (!args.empty()) cmd += L" " + joinArgs(args);
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi))
+    {
+        MessageBoxW(nullptr, (L"The game could not start (Windows error " + std::to_wstring(GetLastError()) +
+                              L"). Hold Shift while starting TeKComps Punisher to build it again.").c_str(),
+                    kTitle, MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+}
+
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
+{
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&icc);
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool prepareMode = false, rebuild = false;
+    std::wstring game, data;
+    std::vector<std::wstring> setupExtra, gameArgs;
+    for (int i = 1; i < argc; ++i)
+    {
+        std::wstring a = argv[i];
+        auto value = [&](const wchar_t *name, std::wstring &out) {
+            const std::wstring eq = std::wstring(name) + L"=";
+            if (a == name && i + 1 < argc) { out = argv[++i]; return true; }
+            if (a.rfind(eq, 0) == 0) { out = a.substr(eq.size()); return true; }
+            return false;
+        };
+        if (a == L"--prepare") prepareMode = true;
+        else if (value(L"--game", game)) {}
+        else if (value(L"--data", data)) {}
+        else if (a == L"--rebuild") rebuild = true;
+        else if (a == L"--allow-download" || a == L"--hud" || a == L"--no-achievements" || a == L"--keep-compiler" ||
+                 a == L"--fresh")
+            setupExtra.push_back(a);
+        else if (a == L"--jobs" && i + 1 < argc) { setupExtra.push_back(a); setupExtra.push_back(argv[++i]); }
+        else gameArgs.push_back(a);
+    }
+    LocalFree(argv);
+    g_install = exeFolder();
+    wchar_t env[32768];
+    if (data.empty() && GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", env, 32768)) data = env;
+    g_data = data.empty() ? g_install + L"\\recompdata" : data;
+    g_python = g_install + L"\\tools\\python\\python.exe";
+    g_setup = g_install + L"\\tools\\installer\\setup.py";
+
+    if (prepareMode)
+    {
+        // RecompLauncher's step: no window, never asks. Print to the parent's console when run by hand.
+        const bool haveStd = GetStdHandle(STD_OUTPUT_HANDLE) != nullptr && GetStdHandle(STD_OUTPUT_HANDLE) != INVALID_HANDLE_VALUE;
+        if (!haveStd && AttachConsole(ATTACH_PARENT_PROCESS))
+        {
+            FILE *f;
+            (void)f;
+        }
+        std::vector<std::wstring> args = {L"prepare", L"--data", g_data};
+        if (!game.empty()) { args.push_back(L"--game"); args.push_back(game); }
+        if (rebuild) args.push_back(L"--rebuild");
+        args.insert(args.end(), setupExtra.begin(), setupExtra.end());
+        Child c;
+        if (!fileExists(g_python) || !startSetup(args, false, c, true))
+        {
+            const char *msg = "ERROR: TeKComps' setup could not start (tools\\python is missing). Download TeKComps again.\n";
+            DWORD n;
+            WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), msg, (DWORD)strlen(msg), &n, nullptr);
+            return 9009;
+        }
+        return (int)waitChild(c);
+    }
+
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (builtAlready() && !shift && !rebuild)
+        return play(gameArgs);
+    if (builtAlready() && (shift || rebuild))
+    {
+        const int r = MessageBoxW(nullptr, L"Build the game again from your disc image?\n\n(Yes: build again. "
+                                           L"No: just play.)", kTitle, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (r == IDNO) return play(gameArgs);
+        if (r != IDYES) return 0;
+        rebuild = true;
+    }
+    if (!fileExists(g_python))
+    {
+        MessageBoxW(nullptr, L"This TeKComps folder is incomplete (tools\\python is missing). Download it again and "
+                             L"unzip all of it.", kTitle, MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (!firstStart(game, rebuild, setupExtra))
+        return 1;
+    return play(gameArgs);
+}

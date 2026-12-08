@@ -1,0 +1,42 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "The Punisher (TeKComps)",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso or .chd) of The Punisher, USA release, serial SLUS-20864.",
+      "help": "Made from your own PlayStation 2 disc. Other regions and the demo are not supported.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["iso", "chd"] }],
+      "check": { "ids": ["SLUS-20864"] },
+      "dumps": [
+        { "name": "The Punisher (USA) v1.01 (Redump 12175)", "size": 1990492160, "crc32": "778c9170" }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": ["TeKComps Punisher.exe"],
+    "args": ["--prepare", "--game", "{input:game}"],
+    "label": "Building the game from your disc (once; about 10 to 20 minutes on a 16-thread CPU)",
+    "done": ["{data}/setup/built.json"],
+    "options": [
+      {
+        "id": "compiler",
+        "label": "Download the Zig compiler (98 MB from pypi.org) to build the game",
+        "note": "Needed once; it is removed again after the build.",
+        "args": ["--allow-download"],
+        "os": ["windows"],
+        "required": true,
+        "license": { "name": "Zig (MIT License)", "url": "https://github.com/ziglang/zig/blob/master/LICENSE" }
+      }
+    ]
+  },
+  "start": {
+    "program": ["TeKComps Punisher.exe"]
+  },
+  "saves": ["{data}/disc/mc0"],
+  "system": {
+    "windows": { "version": "10" }
+  }
+}

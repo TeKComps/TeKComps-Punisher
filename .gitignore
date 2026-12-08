@@ -1,0 +1,20 @@
+# build outputs (regenerate with the build)
+PS2Recomp/out/
+*.log
+run/ps2_log.txt
+__pycache__/
+
+# generated from the runner (game code, like the runner itself): rebuild with tools/make_mmi_fix_overrides.py
+overrides/punisher_mmi_fixes.cpp
+# generated too (three functions the recompile left out, Dec 7): rebuild with tools/make_missing_functions.py
+overrides/punisher_missing_functions.cpp
+
+# made from the game (its code, VU1 microcode or pictures): stay on this PC, never in git (final check, Dec 5)
+reg.orig.cpp
+overrides/vu1_compiled.cpp
+run/*.bin
+run/shots*/
+
+tools/realesrgan/
+tools/texconv/
+tools/launcher/out/

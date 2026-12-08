@@ -1,0 +1,27 @@
+{
+ "_comment": "TeKComps per-game file: The Punisher (USA). The installer program is shared; this file says what this game needs. No game data in here: serials, fingerprints (SHA-256 of the game program; Redump's size/CRC-32/SHA-1 of whole discs), file names.",
+ "title": "The Punisher",
+ "serial": "SLUS-20864",
+ "elf": "SLUS_208.64",
+ "elf_sha256": "E93A86C163BFE2E6B04D25A796695CF636E2A5879B9AA263B684E7272CEBF905",
+ "disc_must_have": ["SYSTEM.CNF", "SLUS_208.64", "IOPRP280.IMG", "DATA"],
+ "_redump_comment": "From redump.org (fetched Dec 8, 2026): each PS2 disc of The Punisher with its page id. The USA v1.01 disc is the one TeKComps is built for; TeK's own ISO matches it exactly.",
+ "redump": [
+  {"name": "USA", "serial": "SLUS-20864", "version": "1.01", "redump": 12175, "size": 1990492160, "crc32": "778c9170", "sha1": "83430df906ab0fa097d0c13cf996d4491c5fb2e5"},
+  {"name": "European (English, French)", "serial": "SLES-53047", "version": "1.02", "redump": 20073, "size": 1868005376, "crc32": "685dea5c", "sha1": "9a01c9534bdaa94be8b5d8638e1d5a97d096a559"},
+  {"name": "European (Italian, Spanish)", "serial": "SLES-53049", "version": "1.02", "redump": 23033, "size": 2258796544, "crc32": "ad83796e", "sha1": "d388086d63c211abcbf290580d0eccbb251993df"},
+  {"name": "European (English)", "serial": "SLES-53195", "version": "1.01", "redump": 25194, "size": 1866268672, "crc32": "3a008cdc", "sha1": "47302a30eb03c08fb7c50877094ca5d2d6d90b0f"},
+  {"name": "Russian", "serial": "SLES-53203", "version": "1.00", "redump": 19020, "size": 1838612480, "crc32": "addddbc1", "sha1": "6c24634774b0e6ff914a201d2cf4a4c70488e029"},
+  {"name": "European review copy (Italian, Spanish)", "serial": "", "version": "1.00", "redump": 107977, "size": 2257031168, "crc32": "e90d6d7d", "sha1": "6172ea1c3b59ec0f26d4942486cf7d7211a12a95"}
+ ],
+ "other_versions": {
+  "SLES-53047": "European (English, French)",
+  "SLES-53049": "European (Italian, Spanish)",
+  "SLES-53195": "European (English)",
+  "SLES-53203": "Russian",
+  "SLUS-29138": "USA demo"
+ },
+ "exe_name": "The Punisher (TeKComps).exe",
+ "disk_needed_bytes": 5000000000,
+ "disk_note": "Measured in the installer test (see tools/installer/README.md): the peak during the build, before the generated code and objects are removed."
+}
