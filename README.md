@@ -10,6 +10,10 @@ emulator wrapper.
 > **This repository and its releases contain no game files, game code, game text, art, sound or BIOS.** You need
 > your own copy of the game.
 
+[How to play](#how-to-play) · [How it works](#how-it-works) · [PS2 vs TeKComps](#ps2-vs-tekcomps) ·
+[The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
+[Known issues](#known-issues) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
+
 ## How to play
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
@@ -21,6 +25,8 @@ emulator wrapper.
 4. It asks before downloading the Zig compiler (about 100 MB, MIT license, from pypi.org; removed after the build),
    then builds the game from your copy, once (10 to 20 minutes on a 16-thread CPU). After that it starts straight
    into the game.
+5. **Playing with keyboard and mouse:** press **F1**, open **Controls** and set **Keyboard plays as** to
+   **Player 1** (see [Known issues](#known-issues)).
 
 Or use **[RecompLauncher](https://recomplauncher.com)**: drop in your disc image and press Play.
 
@@ -28,25 +34,136 @@ Everything stays in the game's folder (`recompdata\`), or in RecompLauncher's da
 AppData, Documents or the registry, and no admin rights are needed. To uninstall, delete the folder (copy
 `recompdata\disc\mc0` first to keep your saves).
 
-## What's new compared to the PS2 game
+## How it works
 
-- **Mouse and keyboard:** 1:1 mouse aim (sensitivity, invert, acceleration), every key remappable, PC key names and
-  icons in the game's text while you play with the keyboard
-- **Controllers:** PlayStation or Xbox button icons, picked from your controller or set by hand
-- **Widescreen:** 16:9 and 21:9 with a wider view (field of view 80 to 130%), plus HUD position, size and opacity;
-  menus and movies stay 4:3
-- **Smooth play:** steady 60 fps, an optional 30 fps lock, a low-latency mode, internal resolution 2x to 8x
-- **AMD FSR 4 upscaling and frame generation** (both optional, off by default, through the Vulkan output):
-  FSR 4 is best on Radeon RX 7000 / 9000; other GPUs get FSR 3.1. Frame generation (120 shown from 60, about 3 ms
-  more lag) needs Windows 11 and a Vulkan 1.3 GPU; where it can't run, the menu greys it out and says why.
-  AMD Anti-Lag 2 is used only on AMD GPUs that have it.
-- **18 achievements** with a pop-up, kept on your PC
-- **F1 settings menu** in the game (the game pauses), or a settings window before the game
-  (`TeKComps Punisher.exe --settings`; its Play button starts the game)
-- **Quality of life:** skip the intro movie, mute/pause in the background, F12 screenshots, FPS counter, picture
-  filters
-- **Benchmark:** a 3-minute self-playing test with a result file (`BENCHMARK.bat` in the built game folder,
-  `recompdata\game\`)
+Your disc never leaves your PC, and nothing from it is ever uploaded or shipped:
+
+```mermaid
+flowchart LR
+    A["Your own disc image<br/>(.iso or .chd)"] --> B["Checked<br/>serial + SHA-256<br/>(Redump USA v1.01)"]
+    B --> C["Game files copied<br/>into recompdata\"]
+    C --> D["The game's code is<br/>recompiled to C++<br/>on your PC"]
+    D --> E["Built into a Windows<br/>program (Zig, once)"]
+    E --> F["Play"]
+```
+
+With RecompLauncher, the same build runs as its "prepare" step:
+
+```mermaid
+flowchart LR
+    A["RecompLauncher:<br/>you pick your disc image"] --> B["TeKComps Punisher.exe<br/>--prepare --game &lt;image&gt;"]
+    B --> C["progress lines<br/>(check, copy, build)"]
+    C --> D["Built game in<br/>RecompLauncher's data folder<br/>(saves in disc\mc0)"]
+    D --> E["Play from RecompLauncher"]
+```
+
+## PS2 vs TeKComps
+
+| | PlayStation 2 | TeKComps Punisher v1.0.0 |
+|---|---|---|
+| Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
+| Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
+| Screen shape | 4:3 | 4:3, 16:9, 21:9 or stretch; a wider view in widescreen (Hor+, field of view 80-130%); HUD position, size, opacity |
+| Input lag (button to screen) | - | measured about 70 ms (77 ms with frame generation); AMD Anti-Lag 2 on AMD GPUs that have it |
+| Upscaling | - | optional AMD FSR 4 (best on Radeon RX 7000 / 9000; others get FSR 3.1) |
+| Frame generation | - | optional: 120 pictures a second from the game's 60 (Windows 11, Vulkan 1.3; where it can't run, the menu greys it out and says why) |
+| Controls | DualShock 2 | mouse and keyboard (1:1 mouse aim, every key remappable), Xbox and PlayStation controllers, up to 4 players |
+| On-screen prompts | controller buttons | your PC keys while you use the keyboard ("Press E"), your controller's icons when you use one |
+| Achievements | - | 18, with a pop-up, kept on your PC |
+| Settings | in-game options | the F1 menu in the game (it pauses) and a settings window before the game (`--settings`) |
+| Extras | - | optional "Unlock all bonus content", skip the intro movie, mute/pause in the background, F12 screenshots, FPS counter, picture filters (CRT, color help) |
+
+## The settings
+
+These pictures show only TeKComps' own windows, never the game. Every row says what it does; changes save at once.
+
+<table>
+<tr>
+<td><img src="docs/images/settings-display.png" alt="Settings: Display page"><br><b>Display</b>: shape, field of view, HUD, window, monitor</td>
+<td><img src="docs/images/settings-graphics.png" alt="Settings: Graphics page"><br><b>Graphics</b>: renderer, resolution, latency, FSR 4, frame generation</td>
+</tr>
+<tr>
+<td><img src="docs/images/settings-controls.png" alt="Settings: Controls page"><br><b>Controls</b>: mouse, aim, every key, keyboard player</td>
+<td><img src="docs/images/settings-gameplay.png" alt="Settings: Gameplay page"><br><b>Gameplay</b>: PC words, controller icons, version, bonus content</td>
+</tr>
+<tr>
+<td><img src="docs/images/settings-performance.png" alt="Settings: Performance page"><br><b>Performance</b>: frame rate lock, game clock (the numbers fill in during play)</td>
+<td><img src="docs/images/settings-audio.png" alt="Settings: Audio page"><br><b>Audio</b>: volume, mute in background, achievement sound</td>
+</tr>
+<tr>
+<td><img src="docs/images/settings-achievements.png" alt="Settings: Achievements page"><br><b>Achievements</b>: 18, in our own words (the badges are made from your disc on your PC, so they're blank here)</td>
+<td><img src="docs/images/settings-about.png" alt="Settings: About page"><br><b>About</b>: version, credits, licenses</td>
+</tr>
+</table>
+
+The achievement pop-up (badge blanked for the same reason):
+
+<img src="docs/images/achievement-popup.png" alt="Achievement unlocked pop-up" width="342">
+
+## Every setting
+
+The same rows are in the F1 menu and in the settings window. "Next start" settings apply when the game starts again.
+Everything is kept in `recompdata\game\settings.toml`.
+
+| Page | Setting | What it does | Default |
+|---|---|---|---|
+| Display | Shape | 16:9 or 21:9 show more at the sides in gameplay and cutscenes (menus and movies stay 4:3); 4:3; stretch | Widescreen 16:9 |
+| Display | Field of view | How wide the view is, 80-130% of the game's own | 100% |
+| Display | HUD position | Widescreen: 0% keeps the HUD at the screen's edges, 100% puts it where it is on 4:3 | 0% |
+| Display | HUD size | Health bar, ammo and score, smaller or bigger (50-150%) | 100% |
+| Display | HUD opacity | The same parts, see-through (20-100%) | 100% |
+| Display | Show the HUD | Off hides health, ammo and score (prompts, pause menu and subtitles stay) | On |
+| Display | Screenshot key (F12) | F12 saves a picture in the Screenshots folder beside the game | On |
+| Display | Picture filter | CRT lines, or color help for red, green or blue weakness (Picture path Copy) | None |
+| Display | FPS counter | Frames per second in the top-left corner | Off |
+| Display | Window | Borderless (a frameless window the size of the screen) or a window | Borderless |
+| Display | Monitor | Which monitor the game opens on (the main one if it isn't plugged in) | 1 (main) |
+| Display | VSync | Wait for the screen before each picture (no tearing) | On |
+| Display | Refresh rate | Automatic: the screen's rate when it suits the game's 60 | Automatic |
+| Display | TeK splash | The TeK logo while the game starts (any key skips it) | On |
+| Performance | Frame rate lock | 30: a new picture every 1/30 s, evenly spaced | Off (up to 60) |
+| Performance | Game clock | 120 Hz is a test: gameplay can't hold it yet | 60 Hz |
+| Graphics | Graphics API | PCSX2's renderer on Direct3D 11 or Vulkan (they look and run the same here) | Direct3D 11 |
+| Graphics | Picture path | Copy (through the CPU, tested longest) or Direct (PCSX2 shows the picture itself, less lag) | Copy |
+| Graphics | Internal resolution | 2x to 8x the PS2's 640 x 448 | 3x (1920 x 1344) |
+| Graphics | HD textures | Sharp fonts and HUD from an HD pack (not included in v1.0.0) | On (does nothing without the pack) |
+| Graphics | HD level textures | Sharper walls, signs and floors from an HD pack (not included in v1.0.0) | On (does nothing without the pack) |
+| Graphics | Low latency | At most one frame waits for the screen, so the game answers sooner | On |
+| Graphics | Picture output | Vulkan: TeKComps' own output, needed for FSR 4 and frame generation | Normal |
+| Graphics | FSR 4 upscaling | AMD's AI upscaler (needs Picture output Vulkan, Picture path Copy) | Off |
+| Graphics | Frame generation | 120 pictures a second from the game's 60, about 3 ms more lag (turns the Vulkan output on) | Off |
+| Controls | Mouse sensitivity | How far the view turns for the same mouse move | 1.25 |
+| Controls | Aim sensitivity | While aiming (right click): this times the mouse sensitivity | 0.60 |
+| Controls | Invert mouse Y | Moving the mouse forward looks down | Off |
+| Controls | Aim | Toggle (a click turns aiming on or off, the game's own way) or Hold | Toggle |
+| Controls | Mouse acceleration | Always off: the mouse is read raw | Off |
+| Controls | Mouse look | Camera (the mouse turns Frank's own aim, 1:1) or Stick (acts as the right stick) | Camera |
+| Controls | Controller vibration | Player 1's controller vibrates | On |
+| Controls | Keyboard plays as | Which player the keyboard and mouse control | Nobody: set Player 1 (see Known issues) |
+| Controls | Keys | Set or add keys for every PS2 button (see below) | see below |
+| Audio | Volume | The game's own volume (not Windows') | 100% |
+| Audio | Mute in background | Silent while another window is in front | Off |
+| Audio | Achievement sound | The game's own popup sound, a soft chime, or none | Game sound |
+| Gameplay | Pause in background | The game holds still while another window is in front | Off |
+| Gameplay | PC words and key icons | The game's words and icons name your PC keys while you use them ("Press E") | On |
+| Gameplay | Controller button icons | Automatic (PlayStation icons for a PlayStation controller, Xbox for others), Xbox or PlayStation | Automatic |
+| Gameplay | Skip the intro movie | Starts at the title screen (the movie still plays from Extras) | Off |
+| Gameplay | Version | Original (uncensored: full color in special interrogations) or Standard (as released) | asked on the first start |
+| Gameplay | Unlock all bonus content | Every Extras item open (your save isn't changed) | Off |
+
+## Default keys
+
+| Action (PS2 button) | Keys | | Action (PS2 button) | Keys |
+|---|---|---|---|---|
+| Fire (R1) | Left click | | Move | W A S D |
+| Aim (R3) | Right click | | Look | arrow keys (or the mouse) |
+| Use / grab / reload (Cross) | E, R | | D-pad up / down | 1 / 2, mouse wheel |
+| Quick kill (Square) | F | | D-pad left / right | 3 / 4 |
+| Slaughter (Triangle) | Q | | Pause (Start) | Enter, Esc |
+| Circle | X | | Select | Tab |
+| Grenade (L1) | G | | L3 | Left Shift, middle click |
+| Crouch (L2) | C | | Dive (R2) | Space |
+| **F1** | the settings menu | | **F12** | screenshot |
 
 ## Command line
 
@@ -59,11 +176,16 @@ AppData, Documents or the registry, and no admin rights are needed. To uninstall
 | `--data <folder>` | keep the built game, saves and settings there |
 | `--settings` | open the settings window first (Play starts the game) |
 
-Logs are in `recompdata\logs\`; settings are in `recompdata\game\settings.toml`.
+Logs are in `recompdata\logs\`; settings are in `recompdata\game\settings.toml`. The benchmark (a 3-minute
+self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
-- HD textures, an HD HUD/fonts and HD movies are not included in v1.0.0 (their menu rows stay off).
+- **Keyboard and mouse start switched off on a new install.** v1.0.0's default settings say "Keyboard plays as:
+  Nobody". Press **F1**, open **Controls**, set **Keyboard plays as** to **Player 1** (or write `keyboard = 1` under
+  `[controls]` in `recompdata\game\settings.toml`). A controller works without this.
+- HD textures, an HD HUD/fonts and HD movies are not included in v1.0.0. Their switches show On, but they have
+  nothing to load, so they change nothing.
 - FSR 4 and frame generation were tested only on an AMD Radeon RX 9070 XT; other GPUs are untested.
 - Tested on one PC (Windows 11, 16 threads). Please report what happens on yours.
 
@@ -71,6 +193,26 @@ Logs are in `recompdata\logs\`; settings are in `recompdata\game\settings.toml`.
 
 Open an issue with your `recompdata\logs\` files and your `settings.toml`. **Never attach game files, disc
 images or the built game.**
+
+## How it was made
+
+- **Static recompilation:** [PS2Recomp](https://github.com/ran-j/PS2Recomp) reads the game's own program (MIPS
+  machine code for the PS2's Emotion Engine) and writes it out as C++, which is then compiled into a normal Windows
+  program. That happens on your PC, from your disc; the result is never shipped.
+- **The hard chips come from PCSX2:** the first build drew 4-6 frames a second, with the vector unit (VU1) taking 91%
+  of the time. Following what every good PS2 port did, the graphics (GS) are drawn by
+  [PCSX2](https://github.com/PCSX2/pcsx2)'s renderer, and VU1 runs on PCSX2's microVU (via kzvu). 3-D went from 4
+  to 60 frames a second.
+- **The fixes that mattered**, each found by measuring first: garbled menus (one graphics packet per opening, not
+  the whole queue), mangled characters and a black level (a vector-unit program started at the wrong address), sound
+  in one ear and crackle (an event wait and the sound chip's clock), the gameplay speed (28.9 to 60 frames a second),
+  lights shining through walls (the game reads back the depth buffer), Bink movies (nine separate fixes), a rare boot
+  hang (one disc search repeated 164,000 times), and movies that ended early at some refresh rates.
+- **Then a PC game:** mouse aim on the game's own aim angles, key rebinding, PC key words in the game's text,
+  widescreen with Hor+ and HUD placement, the F1 menu and the settings window, achievements, the Vulkan output with
+  AMD FSR 4 and frame generation, and the first-start build from your disc.
+
+Every part it's built on, and its license, is in [NOTICES.md](NOTICES.md).
 
 ## Building from source
 
