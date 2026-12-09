@@ -20,7 +20,7 @@ emulator wrapper.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.3-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.4-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -63,7 +63,7 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.3 |
+| | PlayStation 2 | TeKComps Punisher v1.0.4 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -185,14 +185,37 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
-- **Tested only on AMD (Radeon RX 9070 XT).** I don't have an NVIDIA card, so NVIDIA GPUs are untested and may have
-  problems (players have reported crashes, no cutscene sound, a memory card problem and a freeze at the first
-  interrogation on RTX 3060/5070). v1.0.3 fixes what could be found on AMD (below) and adds a log for every game run:
-  if you still have a problem, please report it with your newest `recompdata\logs\game-*.log` (see Reporting a bug).
-- **Lag / stutter above 3x Internal Resolution:** at 4x and higher, the default Picture Path (Copy) can fall behind and
-  the lag grows (measured: about 7 ms at 3x, up to 50 ms at 4x). Keep **Internal Resolution at 3x** (the default; it
-  still looks sharp at 1440p with FSR), or set **Picture Path** to **Direct** (F1 > Graphics, or the game's page in
-  RecompLauncher; restart the game). A fix is being worked on.
+- **Tested only on AMD (Radeon RX 9070 XT).** NVIDIA GPUs are not tested yet (players have reported crashes and no
+  cutscene sound on RTX 3060/5070; the freeze at the first interrogation was found and fixed in v1.0.4, on every
+  graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
+  have a problem, please report it (see Reporting a bug).
+- During an interrogation, the tip box and the method wheel show controller stick pictures (the tip text itself says
+  the keys: W and S to interrogate, W A S D to pick a method). Key pictures are planned.
+- **Lag at 6x Internal Resolution and above** with Picture Path: Copy (4x was fixed in v1.0.4: about 24 ms at 1440p;
+  3x: about 8 ms). Use 3x (the default; sharp at 1440p with FSR) or 4x, or set **Picture Path** to **Direct**
+  (F1 > Graphics, or the game's page in RecompLauncher; restart the game).
+- The game's own YES/NO questions (like "create save data?") start on **NO**: move to YES before pressing the button
+  (making the save questions start on YES is planned for v1.0.5).
+- **Fixed in v1.0.4:**
+  - **The game froze during an interrogation** (the picture stopped a few seconds in, the sound went on, only Alt+F4
+    helped; reported on an RTX 3060, and it happened on every graphics card). The number on the interrogation meter
+    is written by the game's own C library, which got no memory in this port once the meter left 0.0, and then
+    looped forever. Fixed: that code now gets the small memory the game sets aside for it, as on a PS2. Tested: Choke
+    and Punch, several interrogations, no freeze. Face Smash and Gun Tension use the same meter but weren't reached.
+  - **Saving on a new memory card** ("SAVE FAILED", "the memory card won't work"): every new player could never save.
+    Fixed. If it happened to you: after updating, answer **YES** to "create save data", then make your profile again.
+  - Lag at 4x Internal Resolution (Copy) no longer grows: steady about 24 ms at 1440p (was 13 ms rising past 50 ms).
+  - When the graphics driver drops out, the game restarts its renderer (up to 3 times a run; Vulkan comes back as
+    Direct3D 11) and stops vibration, instead of freezing the picture. Freezes are written to the log.
+  - **Save backups:** before every start your memory cards are copied to `recompdata\save-backups` (the newest 10).
+    To put one back: close the game, copy its `mc0` folder over `recompdata\disc\mc0`. In RecompLauncher: **Open
+    Save Backups Folder**.
+  - After a crash, a box offers to open the GitHub bug report form with your PC's details filled in (not under
+    RecompLauncher, which has its own crash report). Every game log now has your CPU, RAM, graphics driver, screen,
+    the lag numbers and how the game ended.
+  - Before the game starts, the launcher checks that your memory card (`recompdata\disc\mc0`) can be written. If
+    not (a protected folder like Program Files, a read-only or full drive, Windows' Controlled folder access), a box
+    says so and how to fix it, instead of the game's SAVE FAILED with no reason.
 - **Fixed in v1.0.3:**
   - The game closed right away when the game's folder (or RecompLauncher's data folder) had letters outside your
     Windows language's alphabet in its name (for example a Cyrillic or accented user name). Any folder name works now.
@@ -225,11 +248,14 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Reporting a bug
 
-1. Open an [issue](../../issues) and say what happened and what you were doing.
-2. Add your PC: Windows version, CPU, graphics card + driver, RAM.
-3. Attach your newest `recompdata\logs\game-*.log` (the one from the run with the problem) and
-   `recompdata\game\settings.toml`. In RecompLauncher: the game's page > **Open Logs Folder**.
-4. **Never attach game files, disc images or the built game.**
+- **After a crash** (v1.0.4 and newer, started with `TeKComps Punisher.exe`): answer **Yes** to "Report it on GitHub?".
+  The bug report form opens with your version, Windows, CPU and graphics card filled in, and your logs folder opens
+  with the newest log selected: drag it into the form, say what you were doing, press Submit.
+- **Any other time:** open [a bug report](../../issues/new?template=bug_report.yml) and fill it in. Attach your newest
+  `recompdata\logs\game-*.log` (the one from the run with the problem; its top already lists your PC) and
+  `recompdata\game\settings.toml`. In RecompLauncher: the game's page > **Open Logs Folder**.
+- **Never attach game files, disc images or the built game.**
+- You need a free GitHub account to report.
 
 ## How it was made
 
@@ -274,7 +300,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.3 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.4 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

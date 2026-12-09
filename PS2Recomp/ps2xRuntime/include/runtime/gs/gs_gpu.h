@@ -68,6 +68,7 @@ struct GSGpuOptions
 struct GSGpuFrame
 {
     uint64_t seq = 0;
+    int64_t madeNs = 0; // TeKComps lag meter: when the game handed this picture over (tek_lag::nowNs)
     uint32_t width = 0;
     uint32_t height = 0;
     // For the aspect ratio: the part of the video mode the picture covers, in single-sample pixels.

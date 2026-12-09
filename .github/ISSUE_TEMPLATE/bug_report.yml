@@ -1,0 +1,72 @@
+name: Bug report
+description: Something doesn't work, crashes or looks wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Never attach game files, disc images, the built game or BIOS files**
+        (issues with any of these are deleted). The game log and settings are enough.
+
+        If the game crashed, TeKComps Punisher may have opened this form for you with your PC's details filled in.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: The steps, if you know them. Where in the game? (level, menu, cutscene)
+      placeholder: |
+        1. New game, Crackhouse
+        2. Grab the first thug
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: TeKComps Punisher version
+      placeholder: v1.0.4
+    validations:
+      required: true
+  - type: input
+    id: how
+    attributes:
+      label: How you started it
+      placeholder: RecompLauncher / TeKComps Punisher.exe
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 (build 26200)
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU and RAM
+      placeholder: Ryzen 7 5800X3D, 32 GB
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver version
+      placeholder: NVIDIA GeForce RTX 3060, driver 32.0.16.2140 (NVIDIA 621.40)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Game log and settings
+      description: |
+        Drag in the newest `game-<date>-<time>.log` from `recompdata\logs` (in RecompLauncher: the game's page >
+        Open Logs Folder), and `recompdata\game\settings.toml`. A screenshot (F12) helps too.
+    validations:
+      required: true
+  - type: checkboxes
+    id: no-game-files
+    attributes:
+      label: Check
+      options:
+        - label: I did not attach any game files, disc images, the built game or BIOS files.
+          required: true

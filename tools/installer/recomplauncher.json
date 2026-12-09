@@ -41,11 +41,13 @@
   "folders": {
     "game": [{ "path": "{data}/disc" }],
     "logs": [{ "path": "{data}/logs" }],
+    "backups": [{ "path": "{data}/save-backups" }],
     "screenshots": [{ "path": "{data}/game/Screenshots" }]
   },
   "actions": [
     { "id": "screenshots", "label": "Open Screenshots Folder", "help": "Pictures saved with F12 in the game.", "open": "screenshots" },
-    { "id": "logs", "label": "Open Logs Folder", "help": "The setup's logs, to send with a bug report.", "open": "logs" }
+    { "id": "logs", "label": "Open Logs Folder", "help": "A log of each of your last 10 game runs, and the setup's logs. Send the newest game log with a bug report.", "open": "logs" },
+    { "id": "backups", "label": "Open Save Backups Folder", "help": "Your memory cards as they were before each of your last 10 game starts. To put one back: close the game, then copy its mc0 folder over recompdata/disc/mc0.", "open": "backups" }
   ],
   "config": [
     { "id": "main", "format": "toml", "file": [{ "path": "{data}/game/settings.toml" }] }

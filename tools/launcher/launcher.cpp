@@ -9,7 +9,8 @@
 //  - --prepare [--game <path>] [--data <dir>] [--allow-download] [...]: RecompLauncher's `prepare` step. No window,
 //    never asks: it runs tools\installer\setup.py and passes its "progress 0.4 ..." lines and exit code through.
 // <data> = RECOMPLAUNCHER_DATA, or --data, or <this program's folder>\recompdata. Nothing is written anywhere else.
-// No admin rights (the manifest says asInvoker), no registry, no update check (the game skips its own when
+// No admin rights (the manifest says asInvoker), no registry writes (it only reads the PC's CPU and graphics driver for
+// the log), no update check (the game skips its own when
 // RECOMPLAUNCHER=1).
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
@@ -29,6 +30,68 @@ static const wchar_t *kGameExe = L"The Punisher (TeKComps).exe";
 static std::wstring g_install, g_data, g_python, g_setup;
 
 // ---- small helpers ------------------------------------------------------------------------------------------------
+// Dec 9 (v1.0.4): tests set TEK_MONITOR=<n> (and TEK_WINDOW_NO_FOCUS=1) for the game; the launcher's own boxes follow
+// them too, so a test never puts a box on the main screen. Screen order is the game's: the main screen is 1, then the
+// others as Windows lists them. Players never set these, and then nothing here runs.
+static RECT g_testScreen{};
+static bool g_testScreenSet = false, g_testNoFocus = false;
+static HHOOK g_testHook = nullptr;
+
+static BOOL CALLBACK addMonitor(HMONITOR m, HDC, LPRECT, LPARAM list)
+{
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(m, &mi))
+    {
+        auto &v = *reinterpret_cast<std::vector<MONITORINFO> *>(list);
+        if (mi.dwFlags & MONITORINFOF_PRIMARY)
+            v.insert(v.begin(), mi);
+        else
+            v.push_back(mi);
+    }
+    return TRUE;
+}
+
+static LRESULT CALLBACK testWindowHook(int code, WPARAM w, LPARAM l)
+{
+    if (code == HCBT_ACTIVATE && g_testScreenSet)
+    {
+        HWND h = reinterpret_cast<HWND>(w);
+        if (!GetParent(h) && !GetPropW(h, L"tekPlaced"))
+        {
+            SetPropW(h, L"tekPlaced", reinterpret_cast<HANDLE>(1));
+            RECT wr;
+            GetWindowRect(h, &wr);
+            const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+            SetWindowPos(h, nullptr, g_testScreen.left + (g_testScreen.right - g_testScreen.left - ww) / 2,
+                         g_testScreen.top + (g_testScreen.bottom - g_testScreen.top - wh) / 2, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (g_testNoFocus)
+            return 1; // not activated: it stays behind whatever has the focus
+    }
+    return CallNextHookEx(g_testHook, code, w, l);
+}
+
+static void placeTestWindows()
+{
+    wchar_t v[16];
+    if (GetEnvironmentVariableW(L"TEK_WINDOW_NO_FOCUS", v, 16) && v[0] && v[0] != L'0')
+        g_testNoFocus = true;
+    if (GetEnvironmentVariableW(L"TEK_MONITOR", v, 16) && v[0])
+    {
+        std::vector<MONITORINFO> screens;
+        EnumDisplayMonitors(nullptr, nullptr, addMonitor, reinterpret_cast<LPARAM>(&screens));
+        const int n = _wtoi(v) - 1;
+        if (n >= 0 && n < (int)screens.size())
+        {
+            g_testScreen = screens[n].rcWork;
+            g_testScreenSet = true;
+        }
+    }
+    if (g_testScreenSet || g_testNoFocus)
+        g_testHook = SetWindowsHookExW(WH_CBT, testWindowHook, nullptr, GetCurrentThreadId());
+}
+
 static std::wstring exeFolder()
 {
     std::wstring p(32768, L'\0');
@@ -434,6 +497,196 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
 // Dec 9, 2026 (v1.0.3, player reports): every game run writes its own log, <data>\logs\game-<date>-<time>.log (what
 // the game prints, both streams), where RecompLauncher's "Open Logs Folder" and the README point. The newest 10 stay.
 // Before, the game's output went to <data>\game\logs\game.log, overwritten each run, so players found no game log.
+// Dec 9 (v1.0.4): what a bug report needs, read from Windows (never written): the CPU's name, the graphics driver's
+// version (NVIDIA's own number too: 32.0.16.2140 = 621.40), the RAM, the main screen's size and refresh rate
+static std::wstring regString(HKEY root, const std::wstring &key, const wchar_t *value)
+{
+    wchar_t buf[512];
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(root, key.c_str(), value, RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
+        return L"";
+    return buf;
+}
+
+// for the bug report link (no paths: a folder name can hold the player's user name)
+static std::wstring g_rVersion, g_rWindows, g_rCpu, g_rGpu;
+
+static std::wstring pcInfo()
+{
+    std::wstring out;
+    std::wstring cpu = regString(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString");
+    while (!cpu.empty() && cpu.back() == L' ') // Windows pads the name with spaces
+        cpu.pop_back();
+    if (!cpu.empty())
+    {
+        SYSTEM_INFO si;
+        GetNativeSystemInfo(&si);
+        out += L"CPU: " + cpu + L" (" + std::to_wstring(si.dwNumberOfProcessors) + L" threads)\r\n";
+        g_rCpu = cpu;
+    }
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    if (GlobalMemoryStatusEx(&ms))
+    {
+        out += L"RAM: " + std::to_wstring((ms.ullTotalPhys + (512ull << 20)) >> 30) + L" GB\r\n";
+        g_rCpu += L", " + std::to_wstring((ms.ullTotalPhys + (512ull << 20)) >> 30) + L" GB RAM";
+    }
+    DISPLAY_DEVICEW dd{sizeof(dd)};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd = DISPLAY_DEVICEW{sizeof(dd)})
+    {
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+            continue;
+        std::wstring line = L"Graphics: " + std::wstring(dd.DeviceString);
+        // DeviceKey: \Registry\Machine\System\CurrentControlSet\Control\Video\{...}\0000
+        std::wstring key = dd.DeviceKey;
+        const std::wstring prefix = L"\\Registry\\Machine\\";
+        if (key.size() > prefix.size() && _wcsnicmp(key.c_str(), prefix.c_str(), prefix.size()) == 0)
+        {
+            const std::wstring ver = regString(HKEY_LOCAL_MACHINE, key.substr(prefix.size()), L"DriverVersion");
+            if (!ver.empty())
+            {
+                line += L", driver " + ver;
+                // NVIDIA's number: the last 5 digits of the Windows one (32.0.16.2140 -> 62140 -> 621.40)
+                std::wstring digits;
+                for (wchar_t c : ver)
+                    if (c >= L'0' && c <= L'9')
+                        digits += c;
+                if (std::wstring(dd.DeviceString).find(L"NVIDIA") != std::wstring::npos && digits.size() >= 5)
+                {
+                    const std::wstring last = digits.substr(digits.size() - 5);
+                    line += L" (NVIDIA " + last.substr(0, 3) + L"." + last.substr(3) + L")";
+                }
+            }
+        }
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &dm))
+            line += L", screen " + std::to_wstring(dm.dmPelsWidth) + L"x" + std::to_wstring(dm.dmPelsHeight) + L" at " +
+                    std::to_wstring(dm.dmDisplayFrequency) + L" Hz";
+        out += line + L"\r\n";
+        if (g_rGpu.empty())
+            g_rGpu = line.substr(10); // without "Graphics: "
+    }
+    return out;
+}
+
+// Dec 9 (v1.0.4): before every start, a copy of the memory cards (<data>\disc\mc0, mc1) in
+// <data>\save-backups\<date-time>; the newest 10 stay. A save that breaks can always be put back.
+static bool copyTree(const std::wstring &from, const std::wstring &to, int &files)
+{
+    CreateDirectoryW(to.c_str(), nullptr);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((from + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return true;
+    bool ok = true;
+    do
+    {
+        const std::wstring n = fd.cFileName;
+        if (n == L"." || n == L"..")
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            ok = copyTree(from + L"\\" + n, to + L"\\" + n, files) && ok;
+        else if (CopyFileW((from + L"\\" + n).c_str(), (to + L"\\" + n).c_str(), FALSE))
+            ++files;
+        else
+            ok = false;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
+static void deleteTree(const std::wstring &dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            const std::wstring n = fd.cFileName;
+            if (n == L"." || n == L"..")
+                continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                deleteTree(dir + L"\\" + n);
+            else
+                DeleteFileW((dir + L"\\" + n).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.c_str());
+}
+
+// Dec 9 (v1.0.4): can the memory card be written? The game may only write in its own folders, so there is nowhere
+// else to put saves: if <data>\disc\mc0 can't be written, the player is told before playing (instead of the game's
+// "SAVE FAILED" with no reason) and the log says so.
+static std::wstring g_saveProblem;
+
+static std::wstring checkSaveFolder()
+{
+    const std::wstring disc = g_data + L"\\disc", mc0 = disc + L"\\mc0";
+    CreateDirectoryW(disc.c_str(), nullptr);
+    CreateDirectoryW(mc0.c_str(), nullptr);
+    const std::wstring probe = mc0 + L"\\.tek-write-test";
+    HANDLE f = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (f != INVALID_HANDLE_VALUE)
+    {
+        DWORD n = 0;
+        const bool ok = WriteFile(f, "ok", 2, &n, nullptr) && n == 2;
+        CloseHandle(f);
+        if (ok)
+            return L"Memory card: " + mc0 + L" (writable)\r\n";
+    }
+    const DWORD err = GetLastError();
+    g_saveProblem = L"Your saves can't be written to this folder (Windows error " + std::to_wstring(err) + L"):\n\n" + mc0 +
+                    L"\n\nThe game would say SAVE FAILED. Usually the game folder is in a protected place (like "
+                    L"Program Files) or a read-only or full drive, or an antivirus blocks it (Windows Security > "
+                    L"Ransomware protection > Controlled folder access). Move the whole TeKComps folder to a normal "
+                    L"folder such as Documents or Games, or allow it in your antivirus.\n\nOK: play anyway (no saving). "
+                    L"Cancel: quit.";
+    return L"Memory card: " + mc0 + L" (CANNOT WRITE, Windows error " + std::to_wstring(err) + L")\r\n";
+}
+
+static std::wstring backupSaves(const SYSTEMTIME &t)
+{
+    const std::wstring disc = g_data + L"\\disc";
+    if (GetFileAttributesW((disc + L"\\mc0").c_str()) == INVALID_FILE_ATTRIBUTES)
+        return L"Save backup: none (no memory card yet)\r\n";
+    const std::wstring root = g_data + L"\\save-backups";
+    CreateDirectoryW(root.c_str(), nullptr);
+    wchar_t name[64];
+    swprintf(name, 64, L"%04u-%02u-%02u-%02u%02u%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    const std::wstring to = root + L"\\" + name;
+    CreateDirectoryW(to.c_str(), nullptr);
+    int files = 0;
+    bool ok = copyTree(disc + L"\\mc0", to + L"\\mc0", files);
+    if (GetFileAttributesW((disc + L"\\mc1").c_str()) != INVALID_FILE_ATTRIBUTES)
+        ok = copyTree(disc + L"\\mc1", to + L"\\mc1", files) && ok;
+    if (files == 0)
+    {
+        deleteTree(to);
+        return L"Save backup: none (the memory card is empty)\r\n";
+    }
+    // the newest 10 stay (names sort by date and time)
+    std::vector<std::wstring> old;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((root + L"\\20*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                old.push_back(fd.cFileName);
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(old.begin(), old.end());
+    for (size_t i = 0; i + 10 < old.size(); ++i)
+        deleteTree(root + L"\\" + old[i]);
+    return L"Save backup: " + to + L" (" + std::to_wstring(files) + L" files" + (ok ? L")" : L", SOME FAILED)") + L"\r\n";
+}
+
+static std::wstring g_runLog; // this run's game log (the game's end is written to it)
+
 static void writeUtf8(HANDLE f, const std::wstring &s)
 {
     const int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
@@ -465,7 +718,8 @@ static HANDLE openRunLog(const std::vector<std::wstring> &args)
     wchar_t name[64];
     swprintf(name, 64, L"game-%04u-%02u-%02u-%02u%02u%02u.log", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE}; // the game inherits it as its stdout and stderr
-    HANDLE f = CreateFileW((logs + L"\\" + name).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+    g_runLog = logs + L"\\" + name;
+    HANDLE f = CreateFileW(g_runLog.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE)
         return f;
@@ -484,6 +738,7 @@ static HANDLE openRunLog(const std::vector<std::wstring> &args)
             std::string s(vb, r);
             while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
             head += L"Version: " + std::wstring(s.begin(), s.end()) + L"\r\n";
+            g_rVersion = std::wstring(s.begin(), s.end());
         }
     }
     typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
@@ -494,15 +749,13 @@ static HANDLE openRunLog(const std::vector<std::wstring> &args)
         {
             swprintf(buf, 512, L"Windows: %lu.%lu build %lu\r\n", os.dwMajorVersion, os.dwMinorVersion, os.dwBuildNumber);
             head += buf;
+            swprintf(buf, 512, L"Windows %ls (build %lu)", os.dwBuildNumber >= 22000 ? L"11" : L"10", os.dwBuildNumber);
+            g_rWindows = buf;
         }
     }
-    DISPLAY_DEVICEW dd{sizeof(dd)};
-    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd = DISPLAY_DEVICEW{sizeof(dd)})
-        if (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
-        {
-            head += L"Graphics: " + std::wstring(dd.DeviceString) + L"\r\n";
-            break;
-        }
+    head += pcInfo();
+    head += checkSaveFolder();
+    head += backupSaves(t);
     wchar_t env[8];
     head += L"Started by RecompLauncher: " +
             std::wstring(GetEnvironmentVariableW(L"RECOMPLAUNCHER", env, 8) && env[0] == L'1' ? L"yes" : L"no") + L"\r\n";
@@ -513,6 +766,68 @@ static HANDLE openRunLog(const std::vector<std::wstring> &args)
     head += buf;
     writeUtf8(f, head);
     return f;
+}
+
+// Dec 9 (v1.0.4, TeK: "a way players can post errors and bugs straight to us"): after a crash, a box offers GitHub's
+// bug report form with the version, Windows, CPU and graphics card + driver filled in, and opens the logs folder with
+// the newest log selected to drag in. Nothing is sent by this program: the player reads the form and presses Submit.
+// Not under RecompLauncher (it has its own crash report, which takes the newest log from the logs folder).
+static std::wstring urlEncode(const std::wstring &w)
+{
+    std::string u;
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    u.resize(n);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), u.data(), n, nullptr, nullptr);
+    std::wstring out;
+    wchar_t hex[4];
+    for (unsigned char c : u)
+    {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
+            out += (wchar_t)c;
+        else
+        {
+            swprintf(hex, 4, L"%%%02X", c);
+            out += hex;
+        }
+    }
+    return out;
+}
+
+static void offerBugReport(DWORD code)
+{
+    wchar_t env[8];
+    if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", env, 8) && env[0] == L'1')
+        return;
+    wchar_t msg[640];
+    swprintf(msg, 640, L"The Punisher closed because of an error (code 0x%08lX).\n\nReport it on GitHub? Yes opens a bug "
+                       L"report form in your browser with your version, Windows, CPU and graphics card already filled "
+                       L"in, and your logs folder with the newest game log selected: drag that log into the form. "
+                       L"Nothing is sent until you press Submit on GitHub (a free GitHub account is needed).",
+             (unsigned long)code);
+    // TEK_TEST_BUG_REPORT_URL=<file>: no box, the link is written to that file (tests)
+    wchar_t testFile[1024];
+    const bool test = GetEnvironmentVariableW(L"TEK_TEST_BUG_REPORT_URL", testFile, 1024) > 0;
+    if (!test && MessageBoxW(nullptr, msg, kTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) != IDYES)
+        return;
+    wchar_t title[96];
+    swprintf(title, 96, L"Crash (code 0x%08lX)", (unsigned long)code);
+    const std::wstring url = L"https://github.com/TeKComps/TeKComps-Punisher/issues/new?template=bug_report.yml&title=" +
+                             urlEncode(title) + L"&version=" + urlEncode(g_rVersion) + L"&how=" +
+                             urlEncode(L"TeKComps Punisher.exe") + L"&windows=" + urlEncode(g_rWindows) + L"&cpu=" +
+                             urlEncode(g_rCpu) + L"&gpu=" + urlEncode(g_rGpu);
+    if (test)
+    {
+        HANDLE f = CreateFileW(testFile, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            writeUtf8(f, url);
+            CloseHandle(f);
+        }
+        return;
+    }
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (!g_runLog.empty())
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + g_runLog + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
 
 static int play(const std::vector<std::wstring> &args)
@@ -535,6 +850,20 @@ static int play(const std::vector<std::wstring> &args)
         si.hStdError = log;
         inherit = TRUE;
     }
+    if (!g_saveProblem.empty())
+    {
+        wchar_t test[8];
+        const bool quiet = GetEnvironmentVariableW(L"TEK_TEST_BUG_REPORT_URL", test, 8) > 0; // tests: no box
+        if (!quiet && MessageBoxW(nullptr, g_saveProblem.c_str(), kTitle, MB_OKCANCEL | MB_ICONWARNING) != IDOK)
+        {
+            if (log != INVALID_HANDLE_VALUE)
+            {
+                writeUtf8(log, L"[launcher] not started: the player chose to quit (saves can't be written)\r\n");
+                CloseHandle(log);
+            }
+            return 0;
+        }
+    }
     const BOOL started = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, inherit, 0, nullptr, dir.c_str(), &si, &pi);
     if (log != INVALID_HANDLE_VALUE)
         CloseHandle(log); // the game holds its own copy
@@ -545,17 +874,37 @@ static int play(const std::vector<std::wstring> &args)
                     kTitle, MB_OK | MB_ICONERROR);
         return 1;
     }
+    const ULONGLONG startedAt = GetTickCount64();
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    // Dec 9 (v1.0.4): how the game ended, at the end of its log (a crash and a normal quit look different)
+    if (!g_runLog.empty())
+    {
+        HANDLE f = CreateFileW(g_runLog.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            wchar_t line[160];
+            const ULONGLONG s = (GetTickCount64() - startedAt) / 1000ull;
+            swprintf(line, 160, L"\r\n[launcher] the game ended after %llu min %llu s, exit code %lu (0x%08lX)%ls\r\n",
+                     s / 60ull, s % 60ull, (unsigned long)code, (unsigned long)code,
+                     code == 0 ? L": closed normally" : (code >= 0xC0000000u ? L": CRASHED (a Windows error code)" : L""));
+            writeUtf8(f, line);
+            CloseHandle(f);
+        }
+    }
+    if (code >= 0xC0000000u)
+        offerBugReport(code);
     return (int)code;
 }
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    placeTestWindows();
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
     int argc = 0;

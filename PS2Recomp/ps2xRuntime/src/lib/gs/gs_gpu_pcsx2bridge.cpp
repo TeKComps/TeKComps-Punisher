@@ -15,6 +15,8 @@
 #include "runtime/tek_framelog.h"
 #include "runtime/tek_gsread.h"
 #include "runtime/tek_direct_present.h"
+#include "runtime/tek_lag_meter.h"
+#include "runtime/ps2_pad_rumble.h"
 #include "runtime/tek_vk_output.h"
 
 #if defined(_WIN32)
@@ -318,6 +320,7 @@ namespace
             std::memcpy(job.regs, privRegs, sizeof(job.regs));
             job.tick = vsyncTick;
             job.flip = flip;
+            job.madeNs = tek_lag::nowNs();
             m_presentsIssued.fetch_add(1u, std::memory_order_relaxed);
             push(std::move(job));
         }
@@ -397,6 +400,7 @@ namespace
             uint64_t regs[kPrivRegCount] = {};
             uint64_t tick = 0;
             bool flip = false;
+            int64_t madeNs = 0; // the lag meter: when the game handed the picture over
             std::vector<uint8_t> *out = nullptr;
             uint8_t *dst = nullptr;
             uint32_t bytes = 0;
@@ -579,6 +583,7 @@ namespace
                     m_bridge = m_api.create(&direct, &caps, error, sizeof(error));
                     if (m_bridge)
                     {
+                        m_createConfig = direct;
                         m_direct = true;
                         tek_direct::setActive(true);
                         // the child already has the picture's shape: PCSX2 fills it (set once from its overlay callback)
@@ -598,7 +603,10 @@ namespace
                 tek_direct::setStillHandler([this] { requestStill(); });
             }
             if (!m_bridge)
+            {
                 m_bridge = m_api.create(&config, &caps, error, sizeof(error));
+                m_createConfig = config;
+            }
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 if (!m_bridge)
@@ -621,6 +629,7 @@ namespace
                 return;
             }
             std::fprintf(stderr, "[pcsx2gs] renderer: %s\n", m_deviceName.c_str());
+            m_watchdog = std::thread([this] { watchdogMain(); });
 
             for (;;)
             {
@@ -647,7 +656,9 @@ namespace
                 m_roomCv.notify_all();
                 if (sync)
                 {
+                    beginCall(sync->kind);
                     runJob(*sync);
+                    endCall();
                     {
                         std::lock_guard<std::mutex> lock(m_mutex);
                         *sync->done = true;
@@ -655,7 +666,9 @@ namespace
                     m_doneCv.notify_all();
                     continue;
                 }
+                beginCall(job.kind);
                 runJob(job);
+                endCall();
                 if ((job.kind == Job::Gif || job.kind == Job::GifMulti) && batching() && job.data.capacity() >= kStageBytes)
                 {
                     // its buffer back for the next batch (no allocation per batch)
@@ -693,10 +706,14 @@ namespace
                     m_doneCv.notify_all();
                 }
             }
-            if (m_direct && !m_overlayCleared)
+            m_watchStop.store(true, std::memory_order_release);
+            if (m_watchdog.joinable())
+                m_watchdog.join();
+            if (m_direct && !m_overlayCleared && m_bridge)
                 m_api.setOverlay(nullptr, nullptr);
             tek_direct::setStillHandler(nullptr);
-            m_api.destroy(m_bridge);
+            if (m_bridge)
+                m_api.destroy(m_bridge);
             m_bridge = nullptr;
         }
 
@@ -747,6 +764,8 @@ namespace
         void runJob(Job &job)
         {
             char error[256] = {};
+            if (!m_bridge) // PCSX2's renderer could not be started again (restartRenderer): nothing to draw with
+                return;
             switch (job.kind)
             {
             case Job::Gif:
@@ -851,6 +870,37 @@ namespace
 
         void presentNow(Job &job)
         {
+            // TEK_TEST_GPU_LOST=<seconds>: once, that long after the first picture, act as if the graphics driver lost
+            // the device (restart PCSX2's renderer), to test the recovery on a PC whose driver never does that
+            // (several: "95,110")
+            static const std::vector<double> s_testLostAt = [] {
+                std::vector<double> at;
+                if (const char *e = std::getenv("TEK_TEST_GPU_LOST"))
+                    for (const char *c = e; *c;)
+                    {
+                        char *end = nullptr;
+                        const double v = std::strtod(c, &end);
+                        if (end == c)
+                            break;
+                        if (v > 0.0)
+                            at.push_back(v);
+                        c = (*end == ',') ? end + 1 : end;
+                    }
+                return at;
+            }();
+            if (!s_testLostAt.empty())
+            {
+                static const auto s_first = std::chrono::steady_clock::now();
+                static size_t s_next = 0;
+                if (s_next < s_testLostAt.size() &&
+                    std::chrono::steady_clock::now() - s_first >= std::chrono::duration<double>(s_testLostAt[s_next]))
+                {
+                    ++s_next;
+                    restartRenderer("test: TEK_TEST_GPU_LOST");
+                    if (!m_bridge)
+                        return;
+                }
+            }
             uint64_t *r = job.regs; // PMODE SMODE1 SMODE2 SRFSH SYNCH1 SYNCH2 SYNCV DISPFB1 DISPLAY1 DISPFB2 DISPLAY2 EXTBUF EXTDATA EXTWRITE BGCOLOR
             constexpr uint64_t kNtscSmode1 = 0x0000000740814504ull;
             // Killzone's fix for flicker-filter games: both read circuits on the same frame buffer, circuit 2 at most one
@@ -891,14 +941,17 @@ namespace
             }
             if (!vsyncOk)
             {
-                if (logOn())
-                    std::fprintf(stderr, "[pcsx2gs] vsync failed: %s\n", error);
+                gpuTrouble("vsync", error, m_vsyncFails);
                 return;
             }
+            m_vsyncFails = 0u;
             if (m_direct)
             {
                 // PCSX2 showed it: nothing comes back to the CPU
                 tek_direct::notePresent();
+                m_published.fetch_add(1u, std::memory_order_relaxed);
+                if (job.flip)
+                    tek_lag::shown(job.madeNs, "direct");
                 if (m_aspectSet.load(std::memory_order_acquire) && !m_overlayCleared)
                 {
                     m_api.setOverlay(nullptr, nullptr); // its one job is done: no overlay work per frame
@@ -909,6 +962,20 @@ namespace
                 copyLocalMemoryIfWanted();
                 return;
             }
+            // Dec 9 (v1.0.4, TeK: "minimum lag"): a newer picture is already queued behind this one, so the window
+            // would never show this one: no copy back to the CPU (at 4x+ that copy is what fell behind, and each
+            // picture then waited behind two others: 13 -> 50 ms lag). TEK_SNAPSHOT_EVERY=1: copy every picture.
+            static const bool s_everyPicture = [] { const char *e = std::getenv("TEK_SNAPSHOT_EVERY"); return e && *e == '1'; }();
+            if (!s_everyPicture && job.flip &&
+                m_presentsIssued.load(std::memory_order_relaxed) - m_presentsDone.load(std::memory_order_relaxed) > 1u)
+            {
+                ++m_snapshotsSkipped;
+                copyLocalMemoryIfWanted();
+                return;
+            }
+            if (logOn() && m_snapshotsSkipped && (m_seq % 600u) == 1u)
+                std::fprintf(stderr, "[pcsx2gs] %llu older pictures not copied back (a newer one was queued)\n",
+                             static_cast<unsigned long long>(m_snapshotsSkipped));
             Frame frame{};
             frame.struct_size = sizeof(frame);
             bool snapOk;
@@ -916,23 +983,45 @@ namespace
                 tek_framelog::Timer t("pcsx2-snapshot", 2.0, static_cast<int64_t>(job.tick));
                 snapOk = m_api.snapshot(m_bridge, &frame, error, sizeof(error));
             }
+            // tests: TEK_TEST_SNAPSHOT_FAIL=<s> = every copy-back fails from then on, until PCSX2's renderer is restarted
+            // (the automatic recovery); TEK_TEST_GPU_HANG=<s> = this thread stops for 7 s once (the freeze watchdog)
+            static const double s_failAt = [] { const char *e = std::getenv("TEK_TEST_SNAPSHOT_FAIL"); return e ? std::atof(e) : 0.0; }();
+            static const double s_hangAt = [] { const char *e = std::getenv("TEK_TEST_GPU_HANG"); return e ? std::atof(e) : 0.0; }();
+            if (s_failAt > 0.0 || s_hangAt > 0.0)
+            {
+                static const auto s_first = std::chrono::steady_clock::now();
+                static bool s_hung = false;
+                const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_first).count();
+                if (s_failAt > 0.0 && t >= s_failAt && m_restarts == 0)
+                {
+                    snapOk = false;
+                    std::snprintf(error, sizeof(error), "test: TEK_TEST_SNAPSHOT_FAIL");
+                }
+                if (s_hangAt > 0.0 && t >= s_hangAt && !s_hung)
+                {
+                    s_hung = true;
+                    std::fprintf(stderr, "[test] TEK_TEST_GPU_HANG: the PCSX2 thread stops for 7 s%s", "\n");
+                    std::this_thread::sleep_for(std::chrono::seconds(7));
+                }
+            }
             if (!snapOk)
             {
-                if (logOn() && error[0])
-                    std::fprintf(stderr, "[pcsx2gs] snapshot failed: %s\n", error);
+                gpuTrouble("picture copy-back", error, m_snapFails);
                 return;
             }
-            publishFrame(frame);
+            m_snapFails = 0u;
+            publishFrame(frame, job.flip ? job.madeNs : 0);
             if (logOn() && (m_seq % 300u) == 1u)
                 std::fprintf(stderr, "[pcsx2gs] frame %llu %ux%u\n", static_cast<unsigned long long>(m_seq), frame.width, frame.height);
             copyLocalMemoryIfWanted();
         }
 
         // a picture from the bridge into the window's mailbox (copy mode: every frame; direct present: the still copy)
-        void publishFrame(const Frame &frame)
+        void publishFrame(const Frame &frame, int64_t madeNs = 0)
         {
             GSGpuFrame &out = m_frames.writeSlot();
             out.seq = ++m_seq;
+            out.madeNs = madeNs;
             out.shared = false;
             out.highResolution = true;
             if (!frame.rgba || frame.width == 0u || frame.height == 0u)
@@ -955,6 +1044,7 @@ namespace
                 m_lastH.store(frame.height, std::memory_order_relaxed);
             }
             m_frames.publish();
+            m_published.fetch_add(1u, std::memory_order_relaxed);
         }
 
         // direct present: the main thread wants a still copy of the last picture (queued in order after the GIF work)
@@ -966,6 +1056,151 @@ namespace
         }
 
         // the bridge's overlay callback (on the PCSX2 thread, during vsync): PCSX2 fills the child window
+        // Dec 9 (v1.0.4, player reports: "freezes at the first interrogation, vibration never stops", "crashes
+        // constantly", both NVIDIA): when PCSX2 can't make or copy back a picture, the window kept the last one forever
+        // while the game ran on, and the reason was logged only with TEK_PCSX2_LOG. Now: the first failures are always
+        // logged, and 30 in a row (half a second; what a graphics driver that lost its device does) restart PCSX2's
+        // renderer, up to 3 times a run. The game re-sends what it draws, so the picture comes back.
+        void gpuTrouble(const char *what, const char *err, uint32_t &fails)
+        {
+            ++fails;
+            if (fails <= 3u || (fails % 600u) == 0u)
+                std::fprintf(stderr, "[pcsx2gs] %s failed (%u in a row): %s\n", what, fails, err && err[0] ? err : "no reason given");
+            if (fails == 30u)
+            {
+                const std::string why = std::string(what) + " failed 30 times in a row: " + (err && err[0] ? err : "no reason given");
+                restartRenderer(why.c_str());
+            }
+        }
+
+        void restartRenderer(const char *why)
+        {
+            if (m_restarts >= 3)
+            {
+                if (m_restarts++ == 3)
+                    std::fprintf(stderr, "[pcsx2gs] PCSX2's renderer was restarted 3 times already; not again (%s). "
+                                         "Please report this log.\n", why);
+                return;
+            }
+            ++m_restarts;
+            std::fprintf(stderr, "[pcsx2gs] restarting PCSX2's renderer (%s), restart %d of 3\n", why, m_restarts);
+            std::fflush(stderr);
+            ps2_pad_rumble::stopAll();
+            const auto t0 = std::chrono::steady_clock::now();
+            if (m_direct && !m_overlayCleared)
+                m_api.setOverlay(nullptr, nullptr);
+            m_api.destroy(m_bridge);
+            m_bridge = nullptr;
+            if (m_createConfig.renderer_kind == kRendererVulkan)
+            {
+                // measured Dec 9 (AMD): PCSX2's Vulkan renderer started a second time in one run draws only black;
+                // Direct3D 11 comes back right every time
+                m_createConfig.renderer_kind = kRendererD3D11;
+                std::fprintf(stderr, "[pcsx2gs] (Vulkan can't be started twice in one run: Direct3D 11 from now on)\n");
+            }
+            char error[512] = {};
+            Caps caps{};
+            caps.struct_size = sizeof(caps);
+            m_bridge = m_api.create(&m_createConfig, &caps, error, sizeof(error));
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!m_bridge)
+            {
+                std::fprintf(stderr, "[pcsx2gs] restart FAILED after %.0f ms: %s. Please report this log.\n", ms, error);
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_failed = true;
+                    m_error = std::string("PCSX2 renderer restart failed: ") + error;
+                }
+                m_cv.notify_all();
+                m_doneCv.notify_all();
+                m_roomCv.notify_all();
+                return;
+            }
+            if (m_direct)
+            {
+                m_aspectSet.store(false, std::memory_order_relaxed);
+                m_overlayCleared = false;
+                m_api.setOverlay(&Pcsx2BridgeRenderer::overlayFrame, this);
+            }
+            m_snapFails = m_vsyncFails = 0u;
+            std::fprintf(stderr, "[pcsx2gs] PCSX2's renderer is running again (%s, %.0f ms)\n",
+                         caps.renderer_name ? caps.renderer_name : "?", ms);
+        }
+
+        void beginCall(Job::Kind kind)
+        {
+            m_callKind.store(static_cast<int>(kind), std::memory_order_relaxed);
+            m_callStartNs.store(tek_lag::nowNs(), std::memory_order_release);
+        }
+        void endCall() { m_callStartNs.store(0, std::memory_order_release); }
+
+        // The freeze watchdog (Dec 9): writes to the log what is stuck when the picture stops, and stops the controller's
+        // vibration (a frozen game left it running). Checks 4 times a second; costs nothing else.
+        void watchdogMain()
+        {
+            static const char *const kKinds[] = {"draw data", "reset", "picture", "copy-back", "read-back", "still copy", "draw data"};
+            int64_t stuckReported = 0;
+            uint64_t lastPublished = m_published.load(std::memory_order_relaxed);
+            uint64_t issuedAtPublish = m_presentsIssued.load(std::memory_order_relaxed);
+            int64_t publishedAt = tek_lag::nowNs();
+            uint64_t lastIssued = issuedAtPublish;
+            int64_t issuedAt = publishedAt;
+            bool noPictureReported = false, noGameReported = false;
+            while (!m_watchStop.load(std::memory_order_acquire))
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                const int64_t now = tek_lag::nowNs();
+                const int64_t start = m_callStartNs.load(std::memory_order_acquire);
+                if (start && now - start > 5'000'000'000LL && start != stuckReported)
+                {
+                    stuckReported = start;
+                    const int k = m_callKind.load(std::memory_order_relaxed);
+                    std::fprintf(stderr, "[watchdog] PCSX2's renderer has been inside one %s call for %.0f s: the graphics "
+                                         "driver is not answering. Please report this log.\n",
+                                 (k >= 0 && k < 7) ? kKinds[k] : "?", (now - start) / 1e9);
+                    std::fflush(stderr);
+                    ps2_pad_rumble::stopAll();
+                }
+                const uint64_t published = m_published.load(std::memory_order_relaxed);
+                const uint64_t issued = m_presentsIssued.load(std::memory_order_relaxed);
+                if (published != lastPublished)
+                {
+                    if (noPictureReported)
+                        std::fprintf(stderr, "[watchdog] pictures reach the screen again after %.1f s\n", (now - publishedAt) / 1e9);
+                    noPictureReported = false;
+                    lastPublished = published;
+                    issuedAtPublish = issued;
+                    publishedAt = now;
+                }
+                else if (!noPictureReported && now - publishedAt > 2'000'000'000LL && issued - issuedAtPublish >= 60u)
+                {
+                    noPictureReported = true;
+                    std::fprintf(stderr, "[watchdog] the game made %llu pictures in %.1f s but none reached the screen "
+                                         "(copy-backs failed in a row: %u, vsyncs failed in a row: %u)\n",
+                                 static_cast<unsigned long long>(issued - issuedAtPublish), (now - publishedAt) / 1e9,
+                                 m_snapFails, m_vsyncFails);
+                    std::fflush(stderr);
+                    ps2_pad_rumble::stopAll();
+                }
+                if (issued != lastIssued)
+                {
+                    if (noGameReported)
+                        std::fprintf(stderr, "[watchdog] the game makes pictures again after %.1f s\n", (now - issuedAt) / 1e9);
+                    noGameReported = false;
+                    lastIssued = issued;
+                    issuedAt = now;
+                }
+                else if (!noGameReported && issued != 0u && now - issuedAt > 5'000'000'000LL)
+                {
+                    // paused in the F1 menu, a long load, or the game itself stuck: the log says which by what follows
+                    noGameReported = true;
+                    std::fprintf(stderr, "[watchdog] no new game picture for 5 s (F1 menu, a long load, or the game is stuck)\n");
+                    std::fflush(stderr);
+                    ps2_pad_rumble::stopAll();
+                }
+            }
+        }
+
         static void overlayFrame(void *context, const Ui *ui)
         {
             auto *self = static_cast<Pcsx2BridgeRenderer *>(context);
@@ -1035,6 +1270,16 @@ namespace
         uint64_t m_qJobs = 0u, m_qData = 0u, m_qFreed = 0u, m_qMaxJobs = 0u, m_qMaxCapacity = 0u;
         bool m_started = false, m_failed = false, m_stopping = false;
         std::atomic<uint64_t> m_presentsIssued{0}, m_presentsDone{0};
+        uint64_t m_snapshotsSkipped = 0; // the PCSX2 thread only
+        // the device-lost recovery and the freeze watchdog (restartRenderer, watchdogMain)
+        Config m_createConfig{};
+        int m_restarts = 0;
+        uint32_t m_snapFails = 0u, m_vsyncFails = 0u; // written on the PCSX2 thread; the watchdog only logs them
+        std::atomic<uint64_t> m_published{0};
+        std::atomic<int64_t> m_callStartNs{0};
+        std::atomic<int> m_callKind{-1};
+        std::atomic<bool> m_watchStop{false};
+        std::thread m_watchdog;
         std::atomic<uint32_t> m_lastW{0}, m_lastH{0};
         GSGpuFrameMailbox m_frames;
         Job m_stageJob;                              // batched GIF data (under m_mutex)

@@ -520,6 +520,13 @@ namespace ps2_stubs
                     mode = "r+b";
                 }
             }
+            else if (create && !exists)
+            {
+                // Dec 9 (v1.0.4): THE "memory card won't work" bug. The game makes each save file with flags 0x200
+                // (create, no read/write bit); the PS2's card makes the file anyway. Here it was opened read-only, which
+                // fails for a file that isn't there yet: every new player got "SAVE FAILED" and could never save.
+                mode = "w+b";
+            }
 
             // Dec 9 (v1.0.3, player report "memory card won't work"): the wide path on Windows (a folder name in any
             // language; .string() throws or loses letters outside the ANSI code page), and a failure in the log
@@ -617,7 +624,7 @@ namespace ps2_stubs
         }
 
         RUNTIME_LOG("[MC] Chdir port=" << port << " '" << requestedDir
-                                       << "' -> result=" << result << " cwd='" << currentDir << "'");
+                                       << "' -> result=" << result << " cwd='" << currentDir << "'" << std::endl);
         writeMcCString(rdram, currentDirAddr, currentDir);
         setReturnS32(ctx, 0);
     }
@@ -916,7 +923,7 @@ namespace ps2_stubs
             setMcCommandResultLocked(kMcCmdGetDir, result);
         }
         RUNTIME_LOG("[MC] GetDir port=" << port << " '" << rawPath
-                                        << "' maxent=" << maxEntries << " -> result=" << result);
+                                        << "' maxent=" << maxEntries << " -> result=" << result << std::endl);
         setReturnS32(ctx, 0);
     }
 
@@ -985,7 +992,7 @@ namespace ps2_stubs
 
         RUNTIME_LOG("[MC] GetInfo port=" << port << " type=" << cardType
                                          << " free=" << freeBlocks << " format=" << format
-                                         << " result=" << result);
+                                         << " result=" << result << std::endl);
         setReturnS32(ctx, 0);
     }
 
@@ -1065,8 +1072,12 @@ namespace ps2_stubs
         const int32_t port = static_cast<int32_t>(getRegU32(ctx, 4));
         const int32_t slot = static_cast<int32_t>(getRegU32(ctx, 5));
         const std::string path = readPs2CStringBounded(rdram, getRegU32(ctx, 6), kMcMaxPathLen);
-        noteMcLogPath(path);
         const uint32_t flags = getRegU32(ctx, 7);
+        {
+            char flagText[24];
+            std::snprintf(flagText, sizeof(flagText), " (flags 0x%x)", flags);
+            noteMcLogPath(path + flagText); // VENDETTA_MCLOG: the open's flags too
+        }
 
         int32_t result = kMcResultNoEntry;
         {
@@ -1298,7 +1309,7 @@ namespace ps2_stubs
             return;
         }
 
-        RUNTIME_LOG("[MC] Sync cmd=" << cmd << " result=" << result);
+        RUNTIME_LOG("[MC] Sync cmd=" << cmd << " result=" << result << std::endl);
 
         if (cmdPtr != 0u)
         {

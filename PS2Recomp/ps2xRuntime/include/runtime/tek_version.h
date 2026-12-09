@@ -4,5 +4,5 @@
 namespace tek_version
 {
     constexpr const char *kName = "TeKComps Edition of The Punisher";
-    constexpr const char *kVersion = "v1.0.3 (final)";
+    constexpr const char *kVersion = "v1.0.4 (final)";
 }

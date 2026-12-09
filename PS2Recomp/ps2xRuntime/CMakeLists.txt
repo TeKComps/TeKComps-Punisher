@@ -403,6 +403,7 @@ add_library(ps2_runtime STATIC
     src/lib/tek_achievements.cpp
     src/lib/tek_latency.cpp
     src/lib/tek_low_latency.cpp
+    src/lib/tek_lag_meter.cpp
     src/lib/tek_brand.cpp
     src/lib/tek_movies.cpp
     src/lib/tek_movies_proc.cpp
@@ -647,12 +648,12 @@ if(WIN32 AND PS2X_WINDOW_ICON AND EXISTS "${PS2X_WINDOW_ICON}")
     set(PS2X_ICON_RC_TEXT "GLFW_ICON ICON \"${PS2X_WINDOW_ICON_PATH}\"\n")
     if(PS2X_PRODUCT_NAME)
         string(APPEND PS2X_ICON_RC_TEXT
-            "1 VERSIONINFO\nFILEVERSION 1,0,3,0\nPRODUCTVERSION 1,0,3,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
+            "1 VERSIONINFO\nFILEVERSION 1,0,4,0\nPRODUCTVERSION 1,0,4,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
             "  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n"
             "      VALUE \"CompanyName\", \"TeKComps\"\n"
             "      VALUE \"FileDescription\", \"${PS2X_PRODUCT_NAME}\"\n"
             "      VALUE \"ProductName\", \"${PS2X_PRODUCT_NAME}\"\n"
-            "      VALUE \"FileVersion\", \"1.0.3.0\"\n      VALUE \"ProductVersion\", \"1.0.3.0\"\n"
+            "      VALUE \"FileVersion\", \"1.0.4.0\"\n      VALUE \"ProductVersion\", \"1.0.4.0\"\n"
             "    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n")
     endif()
     # TeKComps (Dec 9, v1.0.3, found testing a data folder named in two alphabets): the program runs with UTF-8 as its

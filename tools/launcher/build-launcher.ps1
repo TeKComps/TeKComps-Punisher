@@ -9,7 +9,7 @@ try {
     & $zig rc -fo (Join-Path $Out 'launcher.res') launcher.rc
     if ($LASTEXITCODE) { throw "zig rc failed ($LASTEXITCODE)" }
     & $zig c++ -target x86_64-windows-gnu -mcpu=x86_64_v2 -O2 -std=c++20 -Wall launcher.cpp (Join-Path $Out 'launcher.res') `
-        -o (Join-Path $Out 'TeKComps Punisher.exe') '-Wl,--subsystem,windows' -lcomctl32 -lcomdlg32 -lshell32 -luser32 -lgdi32
+        -o (Join-Path $Out 'TeKComps Punisher.exe') '-Wl,--subsystem,windows' -lcomctl32 -lcomdlg32 -lshell32 -luser32 -lgdi32 -ladvapi32
     if ($LASTEXITCODE) { throw "zig c++ failed ($LASTEXITCODE)" }
 } finally { Pop-Location }
 Remove-Item (Join-Path $Out 'TeKComps Punisher.pdb') -ErrorAction SilentlyContinue

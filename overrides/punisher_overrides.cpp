@@ -19,6 +19,7 @@
 #include "runtime/tek_movies.h"
 #include "runtime/tek_vk_output.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <vector>
@@ -250,6 +251,113 @@ void tek_trailerRowEntry(uint8_t *, R5900Context *ctx, PS2Runtime *)
         entry = row == 0 || row == 1 ? row : -1; // the game's own mapping
     SET_GPR_S32(ctx, 2, entry);
     ctx->pc = GPR_U32(ctx, 31);
+}
+
+// Dec 9 (v1.0.4): the interrogation freeze (TeK reproduced it on AMD, Punch, a few seconds in: picture frozen, sound
+// on). The game thread was stuck in the C library's __lshift (0x2332b0, used by printf to write a decimal number):
+// its loop "for (i = b->maxwds; n1 > i; i <<= 1)" never ends when b->maxwds is 0 or less. Measured (TeK's run with
+// this guard): b was 0, a number buffer Balloc never got because the game's calloc returned 0, because the runtime
+// gave the game an empty heap (fixed in ps2_runtime.cpp clampGuestHeapBase, Dec 9). On a PS2 address 0 holds kernel
+// data, so the loop ends; here it is zeros. This guard stays as a safety net: it logs ([dtoa-guard], with the code
+// addresses on the stack) and repairs the size field from the size class (b->k), so the number is written.
+// Bigint (newlib): +0 next, +4 k, +8 maxwds, +0xC sign, +0x10 wds, +0x14 words. Arguments: a0 reent, a1 b, a2 k.
+PS2Runtime::RecompiledFunction g_tekLshift = nullptr;
+void tek_lshift(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t b = GPR_U32(ctx, 5);
+    int32_t shift = static_cast<int32_t>(GPR_U32(ctx, 6));
+    uint8_t *pk = getMemPtr(rdram, b + 4u);
+    uint8_t *pmax = getMemPtr(rdram, b + 8u);
+    uint8_t *pwds = getMemPtr(rdram, b + 0x10u);
+    if (pk && pmax && pwds)
+    {
+        int32_t k, maxwds, wds;
+        std::memcpy(&k, pk, 4);
+        std::memcpy(&maxwds, pmax, 4);
+        std::memcpy(&wds, pwds, 4);
+        const bool badSize = maxwds <= 0 || k < 0 || k > 24 || maxwds != (1 << (k < 0 || k > 24 ? 0 : k));
+        const bool badShift = shift < 0 || shift > 0x10000;
+        const bool badWds = wds < 0 || wds > 0x10000;
+        if (badSize || badShift || badWds)
+        {
+            static int s_logged = 0;
+            if (s_logged++ < 20)
+            {
+                const uint32_t sp = GPR_U32(ctx, 29);
+                std::fprintf(stderr, "[dtoa-guard] __lshift b=0x%08x shift=%d: k=%d maxwds=%d wds=%d ra=0x%08x; code addresses on the stack:",
+                             b, shift, k, maxwds, wds, GPR_U32(ctx, 31));
+                for (uint32_t o = 0; o < 0x200u; o += 4u)
+                    if (uint8_t *p = getMemPtr(rdram, sp + o))
+                    {
+                        uint32_t v;
+                        std::memcpy(&v, p, 4);
+                        if (v >= 0x100000u && v < 0x400000u && (v & 3u) == 0u)
+                            std::fprintf(stderr, " 0x%x", v);
+                    }
+                std::fprintf(stderr, "\n");
+            }
+            if (badShift)
+                SET_GPR_S32(ctx, 6, shift < 0 ? 0 : 0x10000);
+            if (badWds)
+            {
+                wds = 1;
+                std::memcpy(pwds, &wds, 4);
+            }
+            if (badSize)
+            {
+                // the size class from what the buffer must hold (its words), then the size that class has
+                if (k < 0 || k > 24)
+                {
+                    k = 0;
+                    while (k < 24 && (1 << k) < wds)
+                        ++k;
+                    std::memcpy(pk, &k, 4);
+                }
+                maxwds = 1 << k;
+                std::memcpy(pmax, &maxwds, 4);
+            }
+        }
+    }
+    g_tekLshift(rdram, ctx, runtime);
+}
+
+// The number code's memory (the interrogation freeze fix, Dec 9). The game sets its C heap up at 0x1F86A80 (8 KB, crt0:
+// SetupHeap(_end, 0x2000)); the runtime's heap clamp leaves it empty, so _calloc_r returned 0 and printf's dtoa looped
+// on a null number buffer (tek_lshift above). Giving the whole heap back changed other code that the tested builds run
+// without it (the memory card library's strdup at 0x1DCCD0: TeK's profile would not load, Dec 9), so only _calloc_r gets
+// memory: its one caller is the number code's Balloc (0x232B18), which keeps freed buffers on its own lists and never
+// frees them, so a simple cut from that same 8 KB (as on a PS2) is enough. Full: the runtime's calloc as before.
+namespace
+{
+    constexpr uint32_t kTekCHeapBase = 0x01F86A80u;
+    constexpr uint32_t kTekCHeapEnd = 0x01F88A80u;
+    std::atomic<uint32_t> g_tekCHeapNext{kTekCHeapBase};
+}
+void tek_calloc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint64_t n = GPR_U32(ctx, 5);
+    const uint64_t size = GPR_U32(ctx, 6);
+    const uint64_t bytes = ((n == 0 || size == 0 ? 1u : n * size) + 15u) & ~uint64_t(15u);
+    uint32_t at = g_tekCHeapNext.load(std::memory_order_relaxed);
+    while (bytes <= kTekCHeapEnd - at && !g_tekCHeapNext.compare_exchange_weak(at, at + static_cast<uint32_t>(bytes)))
+    {
+    }
+    if (bytes <= kTekCHeapEnd - at)
+    {
+        if (uint8_t *p = getMemPtr(rdram, at))
+            std::memset(p, 0, static_cast<size_t>(bytes));
+        SET_GPR_U32(ctx, 2, at);
+        ctx->pc = getRegU32(ctx, 31);
+        return;
+    }
+    static bool said = false;
+    if (!said)
+    {
+        said = true;
+        std::cerr << "[heap] the number code's 8 KB is used up; the runtime's calloc from here" << std::endl;
+    }
+    ctx->pc = getRegU32(ctx, 31);
+    ps2_stubs::calloc_r(rdram, ctx, runtime);
 }
 
 void tek_strtod(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
@@ -1727,6 +1835,9 @@ namespace
         tek_registerMissingFunctions(runtime);
         runtime.replaceFunction(0x00410800u, tek_trailerRowCount);
         runtime.replaceFunction(0x004102E0u, tek_trailerRowEntry);
+        if ((g_tekLshift = runtime.lookupFunction(0x002332B0u)))
+            runtime.replaceFunction(0x002332B0u, tek_lshift); // the interrogation freeze guard (tek_lshift)
+        runtime.replaceFunction(0x0022EFC0u, tek_calloc); // the number code's memory (the interrogation freeze fix)
         g_tekListDraw = runtime.lookupFunction(0x00261590u);
         if (g_tekListDraw)
             runtime.replaceFunction(0x00261590u, tek_listDraw);

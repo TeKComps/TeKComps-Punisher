@@ -58,6 +58,7 @@
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_movies.h"
 #include "runtime/tek_low_latency.h"
+#include "runtime/tek_lag_meter.h"
 #include "runtime/tek_achievements.h"
 #include "runtime/tek_gsread.h"
 
@@ -714,6 +715,9 @@ static bool windowTimerPacing()
     return timer;
 }
 
+// TeKComps lag meter: when the game handed over the picture the window is about to show (0: none new)
+static int64_t s_lagMadeNs = 0;
+
 // The graphics card's newest picture (VENDETTA_GS=gpu): the texture takes its size, which grows with super-sampling.
 static bool UploadGpuFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
@@ -722,6 +726,8 @@ static bool UploadGpuFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, u
     static uint32_t s_height = 0u;
     const uint64_t previousSeq = s_lastSeq;
     const GSGpuFrame *frame = rt->gs().takeGpuFrame(s_lastSeq);
+    if (frame && frame->madeNs)
+        s_lagMadeNs = frame->madeNs; // the lag meter: shown once the window has swapped (tek_lag_meter.h)
     if (frame && previousSeq != 0u && frame->seq > previousSeq + 1u)
         ps2_host_profile::count(ps2_host_profile::WindowSkips, frame->seq - previousSeq - 1u);
     if (frame && frame->shared)
@@ -2637,7 +2643,19 @@ uint32_t PS2Runtime::guestMalloc(uint32_t size, uint32_t alignment)
 {
     std::lock_guard<std::mutex> lock(m_guestHeapMutex);
     ensureGuestHeapInitializedLocked();
-    return allocateGuestBlockLocked(size, alignment);
+    const uint32_t addr = allocateGuestBlockLocked(size, alignment);
+    if (addr == 0u && size != 0u)
+    {
+        // the game's malloc / calloc found no room. Dec 9: for The Punisher this is every call (its heap is set up above
+        // the clamp, so it comes out empty; tested builds run that way: giving it the heap changed its memory card
+        // checks, strdup at 0x1DCCD0, and broke profile loading). Its number code gets its own memory (tek_calloc).
+        static std::atomic<uint32_t> s_failed{0u};
+        const uint32_t n = ++s_failed;
+        if (n <= 5u || (n & (n - 1u)) == 0u)
+            std::cerr << "[heap] game malloc of " << size << " bytes failed (failure " << n << "; heap 0x" << std::hex
+                      << m_guestHeapBase << "-0x" << m_guestHeapLimit << std::dec << ")" << std::endl;
+    }
+    return addr;
 }
 
 uint32_t PS2Runtime::guestCalloc(uint32_t count, uint32_t size, uint32_t alignment)
@@ -3784,6 +3802,11 @@ void main()
         }
         EndDrawing();
         tek_lowlat::afterSwap();
+        if (freshPicture && s_lagMadeNs)
+        {
+            tek_lag::shown(s_lagMadeNs, tek_vkout::active() ? "copy, Vulkan output" : "copy");
+            s_lagMadeNs = 0;
+        }
         if (s_fpsLock30 && freshPicture)
         {
             // the next slot on the grid; more than half a slot late (a slow game frame, a load) = start a new grid here

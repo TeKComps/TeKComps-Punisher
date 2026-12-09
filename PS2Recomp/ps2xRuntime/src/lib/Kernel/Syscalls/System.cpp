@@ -575,6 +575,8 @@ namespace ps2_syscalls
         if (runtime)
         {
             runtime->configureGuestHeap(heapBase, heapLimit);
+            std::cerr << "[heap] SetupHeap(0x" << std::hex << heapBaseRaw << ", 0x" << heapSize << "): game heap 0x"
+                      << runtime->guestHeapBase() << "-0x" << runtime->guestHeapLimit() << std::dec << std::endl;
 
             PS2_IF_AGRESSIVE_LOGS({
                 std::cerr << "[SetupHeap]"
