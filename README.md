@@ -20,7 +20,7 @@ emulator wrapper.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.1-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.2-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -51,15 +51,19 @@ With RecompLauncher, the same build runs as its "prepare" step:
 
 ```mermaid
 flowchart LR
-    A["RecompLauncher:<br/>you pick your disc image"] --> B["TeKComps Punisher.exe<br/>--prepare --game &lt;image&gt;"]
+    A["RecompLauncher:<br/>you pick your disc image"] --> B["TeKComps Punisher.exe<br/>--prepare --game=&lt;image&gt;"]
     B --> C["progress lines<br/>(check, copy, build)"]
     C --> D["Built game in<br/>RecompLauncher's data folder<br/>(saves in disc\mc0)"]
     D --> E["Play from RecompLauncher"]
 ```
 
+Since v1.0.2 the main settings (window, picture shape, V-Sync, field of view, resolution, mouse and more) are also on
+the game's page in RecompLauncher, and an update builds the game again from the files kept from your disc, without
+asking for the disc image again.
+
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.1 |
+| | PlayStation 2 | TeKComps Punisher v1.0.2 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -237,7 +241,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 3. The recompiler: `powershell -ExecutionPolicy Bypass -File tools\installer\build-recomp.ps1 -Out <build folder>`
 4. The SDK the player's PC builds against: `python -I tools\installer\make_sdk.py . PS2Recomp\out\win-release <sdk folder>`
 5. The launcher: `powershell -ExecutionPolicy Bypass -File tools\launcher\build-launcher.ps1`
-6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.1 --sdk <sdk folder>
+6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.2 --sdk <sdk folder>
    --recomp-exe <build folder>\ps2xRecomp\ps2_recomp.exe --launcher "tools\launcher\out\TeKComps Punisher.exe"
    --engine-files <folder> --python-zip <python-3.15.2-embed-amd64.zip>`. `--engine-files` is a folder with the
    prebuilt parts listed in `tools\rebuild\engine-files.sha256` (PCSX2 GS bridge, FSR DLLs, FFmpeg): the `engine\`
@@ -245,7 +249,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 and v1.0.1 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0, v1.0.1 and v1.0.2 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 
