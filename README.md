@@ -186,6 +186,14 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   nothing to load, so they change nothing.
 - FSR 4 and frame generation were tested only on an AMD Radeon RX 9070 XT; other GPUs are untested.
 - Tested on one PC (Windows 11, 16 threads). Please report what happens on yours.
+- Not tested yet inside RecompLauncher itself (its Easy Setup and "prepare" steps). If something goes wrong
+  there, please report it.
+- CHD files made with MAME's chdman (v5) are not tested yet. Our test CHD and ISO work.
+- Windows SmartScreen or an antivirus may warn about the program because it is not code-signed. It is built from
+  the public source here; you can check the download against `SHA256SUMS.txt`.
+- The windows of the first start (picking the disc, the one-time build) open on the main monitor.
+- The black-and-white and blood effects during a special interrogation were not checked in a real one.
+- Only the USA disc (SLUS-20864) works.
 
 ## Reporting a bug
 
