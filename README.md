@@ -185,6 +185,11 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
+- **Tested only on AMD (Radeon RX 9070 XT).** I don't have an NVIDIA card, so NVIDIA GPUs are untested and may have
+  problems (players have reported crashes, no cutscene sound, a memory card problem and a freeze at the first
+  interrogation on RTX 3060/5070). Fixes are in progress; please report with your `recompdata\logs\` files.
+- 32:9 is not planned.
+- HD texture packs are planned for a later version.
 - **Fixed in v1.0.1:** v1.0.0 started a new install with "Keyboard plays as: Nobody", so the keyboard and mouse did
   nothing until it was changed in F1 > Controls. v1.0.1 starts with Player 1. Updating from v1.0.0 keeps your own
   settings file: if your keyboard still does nothing, set **Keyboard plays as** to **Player 1** in F1 > Controls.
