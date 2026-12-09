@@ -106,7 +106,7 @@
     },
     {
       "id": "resolution", "label": "Internal Resolution", "group": "Graphics",
-      "help": "How sharp the 3-D is drawn, in times the PS2's resolution. Higher needs a faster graphics card.",
+      "help": "How sharp the 3-D is drawn, in times the PS2's resolution. Higher needs a faster graphics card, and above 3x it adds lag unless Picture Path is Direct.",
       "choices": [
         { "label": "2x", "set": { "graphics/internal_resolution": "2" } },
         { "label": "3x (1920x1344)", "set": { "graphics/internal_resolution": "3" } },
@@ -125,6 +125,15 @@
         { "label": "Blocky", "set": { "graphics/filter": "\"blocky\"" } }
       ],
       "defaults": { "graphics/filter": "\"fsr\"" }
+    },
+    {
+      "id": "present", "label": "Picture Path", "group": "Graphics",
+      "help": "Direct: the renderer shows the picture itself (less work each frame, less lag; newer). Copy: through the CPU (tested longest).",
+      "choices": [
+        { "label": "Copy", "set": { "graphics/present": "\"copy\"" } },
+        { "label": "Direct (less lag)", "set": { "graphics/present": "\"direct\"" } }
+      ],
+      "defaults": { "graphics/present": "\"copy\"" }
     },
     {
       "id": "backend", "label": "Graphics API", "group": "Graphics", "advanced": true,
@@ -153,6 +162,15 @@
         { "label": "On", "set": { "controls/mouse_invert_y": "true" } }
       ],
       "defaults": { "controls/mouse_invert_y": "false" }
+    },
+    {
+      "id": "vibration", "label": "Controller Vibration", "group": "Controls",
+      "help": "Player 1's controller vibrates (Xbox-style controllers).",
+      "choices": [
+        { "label": "On", "set": { "controls/vibration_1": "true" } },
+        { "label": "Off", "set": { "controls/vibration_1": "false" } }
+      ],
+      "defaults": { "controls/vibration_1": "true" }
     },
     {
       "id": "content_version", "label": "Version", "group": "Gameplay",

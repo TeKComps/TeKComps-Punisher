@@ -1,6 +1,9 @@
 #include "ps2_runtime.h"
 #include "runtime/ps2_host_settings.h"
 #include "runtime/ps2_host_update.h"
+#if defined(_WIN32)
+#include "runtime/tek_vk_output.h"
+#endif
 #include "games_database.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
 #include "ps2_debug_panel.h"
@@ -179,6 +182,9 @@ namespace
 }
 
 #if defined(_WIN32)
+#include <ctime>
+#include <cwchar>
+#include <cstdlib>
 namespace
 {
     // A windowed build (PS2X_SHOW_WINDOWS_CONSOLE=OFF) started from a shortcut has nowhere to print: then its output
@@ -188,7 +194,35 @@ namespace
         if (_fileno(stderr) >= 0)
             return; // a console, or a launcher's redirection
         std::error_code error;
-        std::filesystem::path logs = std::filesystem::path(argv0 ? argv0 : "").parent_path() / "logs";
+        // the program's full path in any language (argv[0] is in the ANSI code page)
+        // (no windows.h here: it clashes with raylib's names)
+        wchar_t *selfPtr = nullptr;
+        const std::wstring self = (_get_wpgmptr(&selfPtr) == 0 && selfPtr) ? std::wstring(selfPtr) : std::wstring();
+        const std::filesystem::path dir = self.empty() ? std::filesystem::path(argv0 ? argv0 : "").parent_path()
+                                                       : std::filesystem::path(self).parent_path();
+        // Dec 9 (v1.0.3): in an install (recompdata\game beside recompdata\setup), one log per run in recompdata\logs
+        // (where the launcher puts its game logs and the README points); else logs\ beside the program as before
+        if (std::filesystem::exists(dir.parent_path() / "setup", error) && std::filesystem::exists(dir.parent_path() / "logs", error))
+        {
+            const std::time_t now = std::time(nullptr);
+            std::tm t{};
+            localtime_s(&t, &now);
+            wchar_t name[64];
+            std::wcsftime(name, 64, L"game-%Y-%m-%d-%H%M%S.log", &t);
+            // both streams in the one file (append mode: each write lands at the end, so they interleave cleanly)
+            const std::filesystem::path file = dir.parent_path() / "logs" / name;
+            FILE *out = nullptr;
+            FILE *err = nullptr;
+            _wfreopen_s(&out, file.c_str(), L"a", stdout);
+            _wfreopen_s(&err, file.c_str(), L"a", stderr);
+            if (out && err)
+            {
+                std::setvbuf(stdout, nullptr, _IOLBF, 4096);
+                std::setvbuf(stderr, nullptr, _IONBF, 0);
+                return;
+            }
+        }
+        std::filesystem::path logs = dir / "logs";
         std::filesystem::create_directories(logs, error);
         FILE *out = nullptr;
         _wfreopen_s(&out, (logs / L"game.log").c_str(), L"w", stdout);
@@ -204,6 +238,7 @@ int main(int argc, char *argv[])
 #endif
 #if defined(_WIN32)
     sendUnseenOutputToLogs(argc > 0 ? argv[0] : nullptr);
+    tek_vkout::installCrashNote(); // Dec 9 (v1.0.3): a crash note in the log with D3D11 too
 #endif
     setupTerminateLogger();
     // before anything reads a VENDETTA_* switch: the settings fill in the ones the environment doesn't set

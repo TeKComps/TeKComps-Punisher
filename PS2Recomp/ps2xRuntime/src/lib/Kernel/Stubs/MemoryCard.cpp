@@ -1,6 +1,8 @@
 #include "Common.h"
 #include "MemoryCard.h"
 
+#include <cerrno>
+
 namespace ps2_stubs
 {
     namespace
@@ -159,6 +161,33 @@ namespace ps2_stubs
         {
             std::error_code ec;
             std::filesystem::create_directories(getMcRootPath(port), ec);
+        }
+
+        // Dec 9 (v1.0.3): where memory card 1 is, and whether a file can be written there, once in the log (at the game's
+        // first card check: the folder is known by then)
+        void reportMcRootOnce()
+        {
+            static bool s_reported = false;
+            if (s_reported)
+                return;
+            s_reported = true;
+            const std::filesystem::path root = getMcRootPath(0);
+            ensureMcRootExists(0);
+            std::error_code ec;
+            const std::filesystem::path probe = root / ".tek-write-test";
+#if defined(_WIN32)
+            std::FILE *f = ::_wfopen(probe.c_str(), L"wb");
+#else
+            std::FILE *f = std::fopen(probe.string().c_str(), "wb");
+#endif
+            const int err = errno;
+            if (f)
+            {
+                std::fclose(f);
+                std::filesystem::remove(probe, ec);
+            }
+            std::cerr << "[MC] memory card 1: " << reinterpret_cast<const char *>(root.u8string().c_str())
+                      << (f ? " (writable)" : std::string(" (CANNOT WRITE: ") + std::strerror(err) + ")") << std::endl;
         }
 
         std::vector<std::string> splitMcPathComponents(const std::string &value)
@@ -492,7 +521,21 @@ namespace ps2_stubs
                 }
             }
 
-            return std::fopen(hostPath.string().c_str(), mode);
+            // Dec 9 (v1.0.3, player report "memory card won't work"): the wide path on Windows (a folder name in any
+            // language; .string() throws or loses letters outside the ANSI code page), and a failure in the log
+#if defined(_WIN32)
+            std::wstring wmode(mode, mode + std::strlen(mode));
+            std::FILE *file = ::_wfopen(hostPath.c_str(), wmode.c_str());
+#else
+            std::FILE *file = std::fopen(hostPath.string().c_str(), mode);
+#endif
+            if (!file && (write || std::strcmp(mode, "rb") != 0 || exists))
+            {
+                const int err = errno;
+                std::cerr << "[MC] could not open " << reinterpret_cast<const char *>(hostPath.u8string().c_str()) << " (" << mode << "): "
+                          << std::strerror(err) << std::endl;
+            }
+            return file;
         }
     }
 
@@ -898,6 +941,8 @@ namespace ps2_stubs
         int32_t freeBlocks = 0;
         int32_t format = kMcUnformatted;
         int32_t result = kMcResultNoEntry;
+        if (port == 0)
+            reportMcRootOnce();
 
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);

@@ -47,6 +47,9 @@ namespace tek_vkout
     // Makes the child window (parent = the game window's HWND), Vulkan on the same graphics card, and the FSR contexts.
     // False: copy mode as before (why in whyNot()).
     bool start(void *parentHwnd);
+    // The "[crash] ..." note in the log for a crash, with either graphics API (Dec 9, v1.0.3: main() installs it at the
+    // start; before, only the Vulkan output did, so a crash with D3D11 left nothing in the log). Windows only.
+    void installCrashNote();
     bool active();
     const std::string &whyNot();
     // What is really on, for the log and the F1 menu ("FSR 4.1.2 upscaling, frame generation 4.0.2, Anti-Lag 2, HDR10")

@@ -647,14 +647,21 @@ if(WIN32 AND PS2X_WINDOW_ICON AND EXISTS "${PS2X_WINDOW_ICON}")
     set(PS2X_ICON_RC_TEXT "GLFW_ICON ICON \"${PS2X_WINDOW_ICON_PATH}\"\n")
     if(PS2X_PRODUCT_NAME)
         string(APPEND PS2X_ICON_RC_TEXT
-            "1 VERSIONINFO\nFILEVERSION 1,0,2,0\nPRODUCTVERSION 1,0,2,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
+            "1 VERSIONINFO\nFILEVERSION 1,0,3,0\nPRODUCTVERSION 1,0,3,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
             "  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n"
             "      VALUE \"CompanyName\", \"TeKComps\"\n"
             "      VALUE \"FileDescription\", \"${PS2X_PRODUCT_NAME}\"\n"
             "      VALUE \"ProductName\", \"${PS2X_PRODUCT_NAME}\"\n"
-            "      VALUE \"FileVersion\", \"1.0.2.0\"\n      VALUE \"ProductVersion\", \"1.0.2.0\"\n"
+            "      VALUE \"FileVersion\", \"1.0.3.0\"\n      VALUE \"ProductVersion\", \"1.0.3.0\"\n"
             "    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n")
     endif()
+    # TeKComps (Dec 9, v1.0.3, found testing a data folder named in two alphabets): the program runs with UTF-8 as its
+    # ANSI code page (Windows 10 1903+), so every narrow path (argv, std::filesystem::path::string(), fopen) holds any
+    # folder name. Before, a name outside the PC's code page threw in path::string() and the game closed at once.
+    set(PS2X_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/ps2x_utf8.manifest")
+    file(WRITE "${PS2X_MANIFEST}" "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n    <windowsSettings>\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\n    </windowsSettings>\n  </application>\n</assembly>\n")
+    file(TO_CMAKE_PATH "${PS2X_MANIFEST}" PS2X_MANIFEST_PATH)
+    string(APPEND PS2X_ICON_RC_TEXT "1 24 \"${PS2X_MANIFEST_PATH}\"\n")
     file(CONFIGURE OUTPUT "${PS2X_WINDOW_ICON_RC}" CONTENT "${PS2X_ICON_RC_TEXT}")
     # rc.exe run directly, not as an RC source: Ninja's RC rule needs CMake's cmcldeps, which not every CMake has
     set(PS2X_RC_EXE "${CMAKE_RC_COMPILER}")
@@ -663,7 +670,7 @@ if(WIN32 AND PS2X_WINDOW_ICON AND EXISTS "${PS2X_WINDOW_ICON}")
     endif()
     add_custom_command(OUTPUT "${PS2X_WINDOW_ICON_RES}"
         COMMAND "${PS2X_RC_EXE}" /nologo /fo "${PS2X_WINDOW_ICON_RES}" "${PS2X_WINDOW_ICON_RC}"
-        DEPENDS "${PS2X_WINDOW_ICON_RC}" "${PS2X_WINDOW_ICON_PATH}" VERBATIM)
+        DEPENDS "${PS2X_WINDOW_ICON_RC}" "${PS2X_WINDOW_ICON_PATH}" "${PS2X_MANIFEST}" VERBATIM)
     set_source_files_properties("${PS2X_WINDOW_ICON_RES}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     target_sources(ps2EntryRunner PRIVATE "${PS2X_WINDOW_ICON_RES}")
 endif()

@@ -15,6 +15,7 @@
 
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_live_settings.h"
+#include "runtime/ps2_pad_rumble.h"
 
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
@@ -1615,6 +1616,7 @@ void main()
         }
         LONG WINAPI crashNote(EXCEPTION_POINTERS *ep)
         {
+            ps2_pad_rumble::stopAllNow(); // Dec 9 (v1.0.3): a crash leaves no controller vibrating
             const CONTEXT *c = ep->ContextRecord;
             char mod[512];
             moduleOf(c->Rip, mod, sizeof(mod));

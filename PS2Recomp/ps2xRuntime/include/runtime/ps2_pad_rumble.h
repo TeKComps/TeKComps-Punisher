@@ -9,6 +9,8 @@
 namespace ps2_pad_rumble
 {
     void set(int port, int slot, bool smallMotor, uint8_t largeMotor);
-    // every motor off (the game closing)
+    // every motor off (the game closing, pausing, vibration turned off)
     void stopAll();
+    // the same without the lock, for the crash handler (Dec 9, v1.0.3: no controller left vibrating after a crash)
+    void stopAllNow();
 }

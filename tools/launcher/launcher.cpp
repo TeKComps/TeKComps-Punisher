@@ -18,6 +18,8 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <algorithm>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -429,6 +431,90 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
     return true;
 }
 
+// Dec 9, 2026 (v1.0.3, player reports): every game run writes its own log, <data>\logs\game-<date>-<time>.log (what
+// the game prints, both streams), where RecompLauncher's "Open Logs Folder" and the README point. The newest 10 stay.
+// Before, the game's output went to <data>\game\logs\game.log, overwritten each run, so players found no game log.
+static void writeUtf8(HANDLE f, const std::wstring &s)
+{
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n > 0 ? n : 0, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &u[0], n, nullptr, nullptr);
+    DWORD w = 0;
+    WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
+}
+
+static HANDLE openRunLog(const std::vector<std::wstring> &args)
+{
+    const std::wstring logs = g_data + L"\\logs";
+    CreateDirectoryW(logs.c_str(), nullptr);
+    // the newest 10 game logs stay (names sort by date and time)
+    std::vector<std::wstring> old;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((logs + L"\\game-*.log").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do old.push_back(fd.cFileName); while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(old.begin(), old.end());
+    for (size_t i = 0; i + 9 < old.size(); ++i)
+        DeleteFileW((logs + L"\\" + old[i]).c_str());
+
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t name[64];
+    swprintf(name, 64, L"game-%04u-%02u-%02u-%02u%02u%02u.log", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE}; // the game inherits it as its stdout and stderr
+    HANDLE f = CreateFileW((logs + L"\\" + name).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+        return f;
+    // what helps with a report: the version, Windows, the graphics card, where the game's files are
+    std::wstring head = L"TeKComps: The Punisher, game log\r\n";
+    wchar_t buf[512];
+    {
+        const std::wstring v = g_install + L"\\VERSION.txt";
+        HANDLE vf = CreateFileW(v.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (vf != INVALID_HANDLE_VALUE)
+        {
+            char vb[256] = {};
+            DWORD r = 0;
+            ReadFile(vf, vb, sizeof(vb) - 1, &r, nullptr);
+            CloseHandle(vf);
+            std::string s(vb, r);
+            while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
+            head += L"Version: " + std::wstring(s.begin(), s.end()) + L"\r\n";
+        }
+    }
+    typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
+    if (auto rtl = (RtlGetVersionFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"))
+    {
+        OSVERSIONINFOW os{sizeof(os)};
+        if (rtl(&os) == 0)
+        {
+            swprintf(buf, 512, L"Windows: %lu.%lu build %lu\r\n", os.dwMajorVersion, os.dwMinorVersion, os.dwBuildNumber);
+            head += buf;
+        }
+    }
+    DISPLAY_DEVICEW dd{sizeof(dd)};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd = DISPLAY_DEVICEW{sizeof(dd)})
+        if (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
+        {
+            head += L"Graphics: " + std::wstring(dd.DeviceString) + L"\r\n";
+            break;
+        }
+    wchar_t env[8];
+    head += L"Started by RecompLauncher: " +
+            std::wstring(GetEnvironmentVariableW(L"RECOMPLAUNCHER", env, 8) && env[0] == L'1' ? L"yes" : L"no") + L"\r\n";
+    head += L"Data folder: " + g_data + L"\r\n";
+    if (!args.empty()) head += L"Arguments: " + joinArgs(args) + L"\r\n";
+    swprintf(buf, 512, L"Started: %04u-%02u-%02u %02u:%02u:%02u\r\n\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+             t.wSecond);
+    head += buf;
+    writeUtf8(f, head);
+    return f;
+}
+
 static int play(const std::vector<std::wstring> &args)
 {
     const std::wstring dir = g_data + L"\\game";
@@ -439,7 +525,20 @@ static int play(const std::vector<std::wstring> &args)
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi))
+    HANDLE log = openRunLog(args);
+    BOOL inherit = FALSE;
+    if (log != INVALID_HANDLE_VALUE)
+    {
+        si.dwFlags |= STARTF_USESTDHANDLES;
+        si.hStdInput = nullptr;
+        si.hStdOutput = log;
+        si.hStdError = log;
+        inherit = TRUE;
+    }
+    const BOOL started = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, inherit, 0, nullptr, dir.c_str(), &si, &pi);
+    if (log != INVALID_HANDLE_VALUE)
+        CloseHandle(log); // the game holds its own copy
+    if (!started)
     {
         MessageBoxW(nullptr, (L"The game could not start (Windows error " + std::to_wstring(GetLastError()) +
                               L"). Hold Shift while starting TeKComps Punisher to build it again.").c_str(),

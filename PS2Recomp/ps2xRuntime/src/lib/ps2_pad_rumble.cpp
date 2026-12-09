@@ -124,4 +124,15 @@ namespace ps2_pad_rumble
                 send(user, 0, 0);
 #endif
     }
+
+    void stopAllNow()
+    {
+#if defined(_WIN32)
+        for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user)
+        {
+            XINPUT_VIBRATION off{0, 0};
+            XInputSetState(user, &off);
+        }
+#endif
+    }
 }

@@ -20,7 +20,7 @@ emulator wrapper.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.2-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.3-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -63,7 +63,7 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.2 |
+| | PlayStation 2 | TeKComps Punisher v1.0.3 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -187,7 +187,24 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 - **Tested only on AMD (Radeon RX 9070 XT).** I don't have an NVIDIA card, so NVIDIA GPUs are untested and may have
   problems (players have reported crashes, no cutscene sound, a memory card problem and a freeze at the first
-  interrogation on RTX 3060/5070). Fixes are in progress; please report with your `recompdata\logs\` files.
+  interrogation on RTX 3060/5070). v1.0.3 fixes what could be found on AMD (below) and adds a log for every game run:
+  if you still have a problem, please report it with your newest `recompdata\logs\game-*.log` (see Reporting a bug).
+- **Lag / stutter above 3x Internal Resolution:** at 4x and higher, the default Picture Path (Copy) can fall behind and
+  the lag grows (measured: about 7 ms at 3x, up to 50 ms at 4x). Keep **Internal Resolution at 3x** (the default; it
+  still looks sharp at 1440p with FSR), or set **Picture Path** to **Direct** (F1 > Graphics, or the game's page in
+  RecompLauncher; restart the game). A fix is being worked on.
+- **Fixed in v1.0.3:**
+  - The game closed right away when the game's folder (or RecompLauncher's data folder) had letters outside your
+    Windows language's alphabet in its name (for example a Cyrillic or accented user name). Any folder name works now.
+  - Controller vibration now stops when the game is paused (F1 menu), when the window goes to the background, when
+    you turn vibration off (at once) and if the game crashes. There is a **Controller Vibration** switch on the
+    game's page in RecompLauncher too.
+  - Every game run writes its own log, `recompdata\logs\game-<date>-<time>.log` (the newest 10 are kept), with your
+    Windows version, graphics card and the game's version at the top, and a crash note if it crashes (with Direct3D 11
+    too). Before, the game's log went to `recompdata\game\logs` and was overwritten every run.
+  - The memory card's folder and whether it can be written are written to the log at the first card check, and any
+    save file that can't be opened is named there.
+  - RecompLauncher's settings page: **Controller Vibration** and **Picture Path** added (16 settings).
 - 32:9 is not planned.
 - HD texture packs are planned for a later version.
 - **Fixed in v1.0.1:** v1.0.0 started a new install with "Keyboard plays as: Nobody", so the keyboard and mouse did
@@ -208,8 +225,11 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Reporting a bug
 
-Open an issue with your `recompdata\logs\` files and your `settings.toml`. **Never attach game files, disc
-images or the built game.**
+1. Open an [issue](../../issues) and say what happened and what you were doing.
+2. Add your PC: Windows version, CPU, graphics card + driver, RAM.
+3. Attach your newest `recompdata\logs\game-*.log` (the one from the run with the problem) and
+   `recompdata\game\settings.toml`. In RecompLauncher: the game's page > **Open Logs Folder**.
+4. **Never attach game files, disc images or the built game.**
 
 ## How it was made
 
@@ -246,7 +266,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 3. The recompiler: `powershell -ExecutionPolicy Bypass -File tools\installer\build-recomp.ps1 -Out <build folder>`
 4. The SDK the player's PC builds against: `python -I tools\installer\make_sdk.py . PS2Recomp\out\win-release <sdk folder>`
 5. The launcher: `powershell -ExecutionPolicy Bypass -File tools\launcher\build-launcher.ps1`
-6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.2 --sdk <sdk folder>
+6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.3 --sdk <sdk folder>
    --recomp-exe <build folder>\ps2xRecomp\ps2_recomp.exe --launcher "tools\launcher\out\TeKComps Punisher.exe"
    --engine-files <folder> --python-zip <python-3.15.2-embed-amd64.zip>`. `--engine-files` is a folder with the
    prebuilt parts listed in `tools\rebuild\engine-files.sha256` (PCSX2 GS bridge, FSR DLLs, FFmpeg): the `engine\`
@@ -254,7 +274,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0, v1.0.1 and v1.0.2 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.3 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

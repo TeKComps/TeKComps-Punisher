@@ -3674,6 +3674,16 @@ void main()
             {
                 s_paused = wantPause;
                 m_eeScheduler->setPaused(wantPause);
+                if (wantPause)
+                    ps2_pad_rumble::stopAll(); // Dec 9 (v1.0.3, player report): no vibration while the game holds still
+            }
+            // ...nor once the window goes to the background (the game's next motor change sends it again)
+            static bool s_focused = true;
+            if (const bool focused = IsWindowFocused(); focused != s_focused)
+            {
+                s_focused = focused;
+                if (!focused)
+                    ps2_pad_rumble::stopAll();
             }
             static const bool s_testMute = [] { const char *v = std::getenv("VENDETTA_MUTE"); return v && *v && *v != '0'; }();
             static int s_volume = -1;

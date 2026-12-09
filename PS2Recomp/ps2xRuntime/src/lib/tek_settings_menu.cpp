@@ -10,6 +10,7 @@
 #include "runtime/tek_direct_present.h"
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_version.h"
+#include "runtime/ps2_pad_rumble.h"
 #include <ctime>
 
 #include <algorithm>
@@ -910,6 +911,8 @@ namespace tek_settings_menu
                 {
                     ps2_host_settings::edit().vibration[0] = on;
                     saveValue("controls", "vibration_1", on ? "true" : "false");
+                    if (!on)
+                        ps2_pad_rumble::stopAll(); // Dec 9 (v1.0.3): off at once, not at the game's next motor change
                 }
             }
             row("Keyboard plays as", "Which player the keyboard and mouse control.", g_now.keyboardPlayer != g_start.keyboardPlayer);
