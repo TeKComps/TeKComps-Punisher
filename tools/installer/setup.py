@@ -20,7 +20,7 @@ Output: --json lines for TeKComps Punisher.exe; otherwise RecompLauncher's lines
 Commands (python -I setup.py <command> --help):
   check-pc   [--data DIR]          Windows, CPU, memory, free space, graphics card
   check-game PATH                  is PATH The Punisher (USA)? (.iso, .chd, or a folder with the disc's files)
-  prepare    --game PATH [--data DIR] [--allow-download] [--hud] [--no-achievements] [--keep-compiler]
+  prepare    [--game PATH] [--data DIR] [--allow-download] [--hud] [--no-achievements] [--keep-compiler]
              [--rebuild] [--fresh] [--jobs N]
   verify     [--data DIR] [--fix]  every built file against setup\\files.sha256
   report     [--data DIR]          a problem report with the user name, PC name and user folder masked
@@ -1060,8 +1060,21 @@ def prepare(a):
         emit('progress', done=1, total=1, text='Already built')
         emit('done', exe=os.path.join(dest, 'game', GAMEDEF['exe_name']), minutes=0, text='Already built.')
         return
+    st = State(dest)
+    # Dec 9 (RecompLauncher keeps_copy): with no --game, build again from the game's files an earlier setup copied
+    # into disc\ (a new TeKComps version builds again; the player's disc image may be gone by then). They count only
+    # when that copy finished and the game program in it is the right one.
+    kept = False
     if not opts['game']:
-        raise SetupError('game-missing', 'No disc image was given (--game).', ['Choose your disc image (.iso or .chd).'])
+        elf = os.path.join(dest, 'disc', GAMEDEF['elf'])
+        finished = st.done('disc') or os.path.exists(setup_dir(dest, 'install.json'))
+        kept = (not a.fresh and finished and os.path.exists(elf) and
+                sha256_file(elf).upper() == GAMEDEF['elf_sha256'].upper())
+        if not kept:
+            raise SetupError('game-missing', 'No disc image was given (--game), and no game files from an earlier '
+                             'setup are here.', ['Choose your disc image (.iso or .chd).'])
+        opts['game'] = st.d.get('options', {}).get('game', '')
+        info('Building from the game files kept from your disc (%s).' % os.path.join(dest, 'disc'))
     if os.path.exists(marker_path(dest)):
         os.remove(marker_path(dest))   # a build that is cut short must never look finished
     free = free_bytes(dest)
@@ -1069,11 +1082,12 @@ def prepare(a):
         raise SetupError('disk-space', 'Not enough free space: the build needs about %.1f GB on this drive and %.1f GB '
                          'is free.' % (GAMEDEF['disk_needed_bytes'] / 1e9, free / 1e9),
                          ['Free up some space (or move the game to another drive) and start again.'])
-    st = State(dest)
     if a.fresh:
         st.d = {'steps': {}}
     if st.d.get('options', {}).get('game') != opts['game'] or st.d.get('build') != build_id():
         st.d['steps'] = {}   # another disc image or another TeKComps version: build again from the start
+    if kept:
+        st.d['steps'].update({'check': 'done', 'disc': 'done'})   # checked and copied by the earlier setup
     st.d['options'] = opts
     st.d['version'] = VERSION
     st.d['build'] = build_id()
@@ -1092,7 +1106,7 @@ def prepare(a):
     gen = setup_dir(dest, 'work', 'gen')
     for i, (key, title) in enumerate(steps, 1):
         emit('step', n=i, of=len(steps), key=key, title=title)
-        if st.done(key) and key not in ('check', 'finish'):
+        if st.done(key) and (key not in ('check', 'finish') or (kept and key == 'check')):
             info('Already done.')
             continue
         st.mark(key, 'running')
