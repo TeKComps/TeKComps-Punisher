@@ -12,6 +12,7 @@ namespace tek_vkout
     float qualityRatio(int) { return 1.0f; }
     int fsrRenderScale(int s) { return s; }
     std::string frameGenUnavailable() { return "Windows only"; }
+    std::string amdOnlyUnavailable() { return "Windows only"; }
     bool start(void *) { return false; }
     bool active() { return false; }
     const std::string &whyNot()

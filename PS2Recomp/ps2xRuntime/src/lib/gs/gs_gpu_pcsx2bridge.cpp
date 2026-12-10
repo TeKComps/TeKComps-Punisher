@@ -18,6 +18,7 @@
 #include "runtime/tek_lag_meter.h"
 #include "runtime/ps2_pad_rumble.h"
 #include "runtime/tek_vk_output.h"
+#include "runtime/tek_pc_check.h"
 
 #if defined(_WIN32)
 
@@ -32,6 +33,8 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -506,9 +509,69 @@ namespace
             // the intro; 18-77 ms on later starts). pcsx2-gs-bridge\shader-seed\ holds the DirectX and Vulkan shader
             // caches made while TeK played (PCSX2's own shaders compiled to DXBC / SPIR-V: the same on every graphics
             // card; never game data). Copied once per pair, only when that cache isn't there yet. TEK_SHADER_SEED=0: off.
-            if (const char *seed = std::getenv("TEK_SHADER_SEED"); !(seed && *seed == '0'))
+            // v1.0.6 (Dec 10, NVIDIA "graphical glitches" reports): only on the graphics card + driver it was made on
+            // (shader-seed\seed-gpu.txt: vendor, device, driver). Anywhere else it is not copied, and a cache that began
+            // as the seed (its .bin still starts with the seed's bytes: PCSX2 only adds to it) is removed once, so
+            // PCSX2 compiles its own for that card. Test: TEK_TEST_GPU.
+            const std::string seedFrom = dir + "pcsx2-gs-bridge\\shader-seed\\", seedTo = dir + "pcsx2-data\\cache\\";
+            std::string seedWhy;
             {
-                const std::string from = dir + "pcsx2-gs-bridge\\shader-seed\\", to = dir + "pcsx2-data\\cache\\";
+                std::ifstream f(seedFrom + "seed-gpu.txt");
+                unsigned vendor = 0, device = 0;
+                std::string driver, line;
+                while (f && std::getline(f, line))
+                {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                        line.pop_back();
+                    if (line.rfind("vendor=", 0) == 0)
+                        vendor = static_cast<unsigned>(std::strtoul(line.c_str() + 7, nullptr, 16));
+                    else if (line.rfind("device=", 0) == 0)
+                        device = static_cast<unsigned>(std::strtoul(line.c_str() + 7, nullptr, 16));
+                    else if (line.rfind("driver=", 0) == 0)
+                        driver = line.substr(7);
+                }
+                const tek_pc::Gpu &gpu = tek_pc::mainGpu();
+                char made[160];
+                std::snprintf(made, sizeof(made), "%s %04x:%04x, driver %s", tek_pc::vendorName(vendor), vendor, device, driver.c_str());
+                if (!vendor || !device || driver.empty())
+                    seedWhy = "no seed-gpu.txt (which card it was made on)";
+                else if (vendor != gpu.vendor || device != gpu.device)
+                    seedWhy = std::string("made on another graphics card (") + made + ")";
+                else if (driver != gpu.driver)
+                    seedWhy = std::string("made with another driver (") + made + ")";
+            }
+            if (!seedWhy.empty())
+            {
+                int removed = 0;
+                for (const char *base : {"d3d_shaders_sm50", "vulkan_shaders"})
+                {
+                    const std::string bin = std::string(base) + ".bin", idx = std::string(base) + ".idx";
+                    std::ifstream seedBin(seedFrom + bin, std::ios::binary), cacheBin(seedTo + bin, std::ios::binary);
+                    if (!seedBin || !cacheBin)
+                        continue;
+                    const std::vector<char> a((std::istreambuf_iterator<char>(seedBin)), std::istreambuf_iterator<char>());
+                    std::vector<char> b(a.size());
+                    cacheBin.read(b.data(), static_cast<std::streamsize>(b.size()));
+                    const bool fromSeed = !a.empty() && cacheBin.gcount() == static_cast<std::streamsize>(a.size()) && a == b;
+                    cacheBin.close();
+                    if (fromSeed)
+                    {
+                        std::error_code rEc;
+                        std::filesystem::remove(seedTo + bin, rEc);
+                        std::filesystem::remove(seedTo + idx, rEc);
+                        ++removed;
+                    }
+                }
+                const tek_pc::Gpu &gpu = tek_pc::mainGpu();
+                const std::string removedNote =
+                    removed ? ", the cache made from it was removed (" + std::to_string(removed) + " of 2): PCSX2 makes its own" : "";
+                std::fprintf(stderr, "[pcsx2gs] shader cache seed not used: %s; this card is %s %04x:%04x, driver %s%s\n",
+                             seedWhy.c_str(), tek_pc::vendorName(gpu.vendor), gpu.vendor, gpu.device, gpu.driver.c_str(),
+                             removedNote.c_str());
+            }
+            if (const char *seed = std::getenv("TEK_SHADER_SEED"); !(seed && *seed == '0') && seedWhy.empty())
+            {
+                const std::string &from = seedFrom, &to = seedTo;
                 int copied = 0;
                 for (const char *base : {"d3d_shaders_sm50", "vulkan_shaders"})
                 {

@@ -673,6 +673,8 @@ namespace ps2_host_settings
             // TeKComps (Dec 5): [graphics] low_latency = true (the default, also when the line is missing): at most one
             // frame waits for the screen (tek_low_latency.h). false = TEK_LOW_LATENCY=0.
             {
+                bool safeModeLine = false; // v1.0.6: [graphics] safe_mode, read in load() before everything else
+                reader.boolean("graphics.safe_mode", safeModeLine);
                 bool lowLatency = true;
                 reader.boolean("graphics.low_latency", lowLatency);
                 if (!lowLatency)
@@ -820,6 +822,41 @@ namespace ps2_host_settings
                     file = folder / "settings.toml";
             }
         }
+        // v1.0.6 (Dec 10): Safe mode, the simplest graphics for when the game crashed or the picture is broken. On when
+        // TEK_SAFE_MODE=1 (the launcher sets it after a crash, if the player says yes) or [graphics] safe_mode = true
+        // (TEK_SAFE_MODE=0 forces it off). It sets the switches before the settings do (fillSwitch never overwrites),
+        // for this start only: settings.toml is not changed.
+        auto safeMode = [](const char *why)
+        {
+            static bool done = false;
+            if (done)
+                return;
+            done = true;
+            const std::pair<const char *, const char *> safe[] = {
+                {"TEK_PCSX2_RENDERER", "d3d11"}, {"TEK_DIRECT_PRESENT", "0"}, {"TEK_PCSX2_SCALE", "2"},
+                {"TEK_HD_TEXTURES", "0"}, {"TEK_HD_LEVEL_TEXTURES", "0"}, {"TEK_HD_MOVIES", "0"},
+                {"TEK_HD_COLLECT", "0"}, {"TEK_SHADER_SEED", "0"}, {"TEK_VK_OUTPUT", "0"},
+                {"TEK_FSR4", "0"}, {"TEK_FRAMEGEN", "0"}, {"TEK_HDR", "0"},
+                {"RRV_PCSX2_GS_ANISO", "0"}, {"TEK_PICTURE_FILTER", "0"}, {"TEK_SAFE_MODE_ON", "1"}};
+            for (const auto &[name, value] : safe)
+            {
+#if defined(_WIN32)
+                _putenv_s(name, value);
+#else
+                setenv(name, value, 1);
+#endif
+            }
+            std::cerr << "[settings] SAFE MODE (" << why << "): Direct3D 11, Copy, 2x, no HD textures or HD movies, "
+                         "no shader seed, no Vulkan output / FSR 4 / frame generation / HDR, no anisotropic filtering, "
+                         "no picture filter. For this start only; settings.toml is unchanged."
+                      << std::endl;
+        };
+        const char *safeEnv = std::getenv("TEK_SAFE_MODE");
+        const bool safeOff = safeEnv && *safeEnv == '0';
+        if (safeEnv && *safeEnv == '1')
+            safeMode(std::getenv("TEK_SAFE_MODE_WHY") && *std::getenv("TEK_SAFE_MODE_WHY") ? std::getenv("TEK_SAFE_MODE_WHY")
+                                                                                          : "TEK_SAFE_MODE=1");
+
         const bool writeDefault = !file.empty() && !std::filesystem::exists(file, error);
 
         if (writeDefault)
@@ -831,12 +868,47 @@ namespace ps2_host_settings
                 file.clear(); // a folder we can't write to: the defaults
         }
 
+        // v1.0.6 (TeK, Dec 10): a graphics card preset the player chose at the first start (the launcher asks, only for
+        // presets tested on that kind of card: gpu-presets.txt). TEK_APPLY_PRESET=<file> with "section.key = value"
+        // lines: written into settings.toml once, before it is read, the same way the F1 menu saves (changeable in F1).
+        if (const char *preset = std::getenv("TEK_APPLY_PRESET"); preset && *preset && !file.empty())
+        {
+            std::ifstream pin(std::filesystem::u8path(preset), std::ios::binary);
+            std::vector<Change> changes;
+            std::string line;
+            while (pin && std::getline(pin, line))
+            {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                    line.pop_back();
+                const size_t dot = line.find('.'), eq = line.find('=');
+                if (line.empty() || line[0] == '#' || dot == std::string::npos || eq == std::string::npos || dot > eq)
+                    continue;
+                auto trim = [](std::string t)
+                {
+                    while (!t.empty() && t.front() == ' ')
+                        t.erase(t.begin());
+                    while (!t.empty() && t.back() == ' ')
+                        t.pop_back();
+                    return t;
+                };
+                changes.push_back({trim(line.substr(0, dot)), trim(line.substr(dot + 1, eq - dot - 1)), trim(line.substr(eq + 1))});
+            }
+            g_settings.file = file;
+            if (!changes.empty() && save(changes))
+                std::cerr << "[settings] graphics card preset: " << changes.size() << " values written to " << file.string()
+                          << std::endl;
+            else
+                std::cerr << "[settings] graphics card preset " << preset << ": nothing written" << std::endl;
+        }
+
         if (!file.empty())
         {
             std::ifstream in(file, std::ios::binary);
             if (in)
             {
                 Reader reader(parse(in, file), file);
+                if (std::string safeText; !safeOff && reader.peek("graphics.safe_mode", safeText) && lower(safeText) == "true")
+                    safeMode("[graphics] safe_mode = true");
                 g_fullscreenInFile = false;
                 apply(reader);
                 reader.reportLeftovers();

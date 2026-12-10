@@ -729,6 +729,109 @@ static void writeUtf8(HANDLE f, const std::wstring &s)
     WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
 }
 
+// v1.0.6 (TeK, Dec 10: "make sure there is not personal information"): players post their logs in public GitHub
+// issues, and a log holds folder paths (the data folder, the disc image, the [pc] check), often under
+// C:\Users\<name>\Downloads. When the game ends, the run's log and the crash notes get the player's user folder,
+// "Users\<name>" on any drive and the PC's name replaced (as setup.py's report does). The minidump is binary: not
+// changed (the README says to share it privately).
+static std::string utf8Of(const std::wstring &w)
+{
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n > 0 ? n : 0, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &u[0], n, nullptr, nullptr);
+    return u;
+}
+
+static void replaceNoCase(std::string &s, const std::string &what, const std::string &with)
+{
+    if (what.size() < 3)
+        return;
+    auto lower = [](std::string t) {
+        for (char &c : t)
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        return t;
+    };
+    const std::string ls = lower(s), lw = lower(what);
+    size_t p = ls.find(lw);
+    if (p == std::string::npos)
+        return;
+    std::string out;
+    size_t i = 0;
+    for (; p != std::string::npos; p = ls.find(lw, i))
+    {
+        out.append(s, i, p - i);
+        out += with;
+        i = p + what.size();
+    }
+    out.append(s, i, std::string::npos);
+    s.swap(out);
+}
+
+static void removePersonal(const std::wstring &path)
+{
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+        return;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 || size.QuadPart > 256ll * 1024 * 1024)
+    {
+        CloseHandle(f);
+        return;
+    }
+    std::string s((size_t)size.QuadPart, '\0');
+    DWORD r = 0;
+    const BOOL ok = ReadFile(f, &s[0], (DWORD)s.size(), &r, nullptr);
+    CloseHandle(f);
+    if (!ok || r != s.size())
+        return;
+    const std::string before = s;
+    wchar_t v[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"USERPROFILE", v, MAX_PATH) > 0)
+    {
+        std::vector<std::wstring> forms{v};
+        wchar_t shortForm[MAX_PATH] = {};
+        if (GetShortPathNameW(v, shortForm, MAX_PATH) > 0 && forms[0] != shortForm)
+            forms.push_back(shortForm);
+        for (const std::wstring &w : forms)
+        {
+            std::string p = utf8Of(w);
+            replaceNoCase(s, p, "%USERPROFILE%");
+            std::replace(p.begin(), p.end(), '\\', '/');
+            replaceNoCase(s, p, "%USERPROFILE%");
+        }
+    }
+    if (GetEnvironmentVariableW(L"USERNAME", v, MAX_PATH) > 0)
+    {
+        const std::string name = utf8Of(v);
+        replaceNoCase(s, "Users\\" + name, "Users\\<user>");
+        replaceNoCase(s, "Users/" + name, "Users/<user>");
+    }
+    if (GetEnvironmentVariableW(L"COMPUTERNAME", v, MAX_PATH) > 3)
+        replaceNoCase(s, utf8Of(v), "<pc>");
+    if (s == before)
+        return;
+    f = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+        return;
+    DWORD w = 0;
+    WriteFile(f, s.data(), (DWORD)s.size(), &w, nullptr);
+    CloseHandle(f);
+}
+
+static void removePersonalFromLogs()
+{
+    if (!g_runLog.empty())
+        removePersonal(g_runLog);
+    const std::wstring logs = g_data + L"\\logs";
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((logs + L"\\crash-*.txt").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do removePersonal(logs + L"\\" + fd.cFileName); while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+}
+
 static HANDLE openRunLog(const std::vector<std::wstring> &args)
 {
     const std::wstring logs = g_data + L"\\logs";
@@ -863,6 +966,82 @@ static void offerBugReport(DWORD code)
         ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + g_runLog + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
 
+// v1.0.6 (TeK, Dec 10: "ask the user what GPU they have and see if they want to pick a preset that works with that,
+// that has been tested and verified; they can change their own settings later in game"; "asking if they got amd or
+// nvidia and set it up best for that system"). At the first start, and again when the graphics card changes
+// (<data>\gpu-preset.txt remembers it), the game shows its "Your graphics card" screen: this sets TEK_GPU_ASK,
+// TEK_GPU_REMEMBER and TEK_GPU_ID for it. Tests: TEK_TEST_GPU=<vendor hex>:<device hex> fakes the card.
+static void offerGpuPreset(HANDLE log)
+{
+    // the graphics card of the main screen: PCI vendor + device from its DeviceID (PCI\VEN_10DE&DEV_2684&...)
+    unsigned vendor = 0, device = 0;
+    std::wstring name;
+    DISPLAY_DEVICEW dd{sizeof(dd)};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd = DISPLAY_DEVICEW{sizeof(dd)})
+    {
+        if (!(dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE))
+            continue;
+        name = dd.DeviceString;
+        const wchar_t *v = wcsstr(dd.DeviceID, L"VEN_"), *d = wcsstr(dd.DeviceID, L"DEV_");
+        if (v) vendor = wcstoul(v + 4, nullptr, 16);
+        if (d) device = wcstoul(d + 4, nullptr, 16);
+        break;
+    }
+    wchar_t fake[64];
+    if (GetEnvironmentVariableW(L"TEK_TEST_GPU", fake, 64) && fake[0])
+    {
+        vendor = wcstoul(fake, nullptr, 16);
+        const wchar_t *colon = wcschr(fake, L':');
+        device = colon ? wcstoul(colon + 1, nullptr, 16) : 0;
+        name = std::wstring(L"test card ") + fake;
+    }
+    wchar_t id[32];
+    swprintf(id, 32, L"%04X:%04X", vendor, device);
+
+    // asked before for this card? (the first line of gpu-preset.txt is the card's ID)
+    const std::wstring remember = g_data + L"\\gpu-preset.txt";
+    {
+        HANDLE f = CreateFileW(remember.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            char b[32] = {};
+            DWORD r = 0;
+            ReadFile(f, b, 9, &r, nullptr);
+            CloseHandle(f);
+            if (r == 9 && std::wstring(b, b + 9) == id)
+                return;
+        }
+    }
+
+    // gpu-presets.txt beside this program: without it (or with no settings in it) there's nothing to offer
+    const std::wstring presets = g_install + L"\\gpu-presets.txt";
+    {
+        HANDLE f = CreateFileW(presets.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        std::string text;
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            char b[4096];
+            DWORD r = 0;
+            while (ReadFile(f, b, sizeof(b), &r, nullptr) && r)
+                text.append(b, r);
+            CloseHandle(f);
+        }
+        if (text.find("\ngraphics.") == std::string::npos)
+            return; // asked again when there is one
+    }
+
+    // v1.0.6 (TeK, Dec 10): the question is the game's own first-start screen ("Your graphics card", in the look of
+    // "Choose your version", tek_settings_menu.cpp), not a Windows box: the game shows it when these are set, writes
+    // the pick into settings.toml (used from the next start; the screen says so) and writes gpu-preset.txt, so this
+    // card isn't asked about again. Closing the game without picking: asked again at the next start.
+    SetEnvironmentVariableW(L"TEK_GPU_ASK", presets.c_str());
+    SetEnvironmentVariableW(L"TEK_GPU_REMEMBER", remember.c_str());
+    SetEnvironmentVariableW(L"TEK_GPU_ID", id);
+    if (log != INVALID_HANDLE_VALUE)
+        writeUtf8(log, L"[launcher] graphics card " + name + L" (" + id + L"): not asked about yet, the game shows its "
+                       L"graphics card screen\r\n");
+}
+
 static int play(const std::vector<std::wstring> &args)
 {
     const std::wstring dir = g_data + L"\\game";
@@ -897,6 +1076,45 @@ static int play(const std::vector<std::wstring> &args)
             return 0;
         }
     }
+    offerGpuPreset(log); // v1.0.6: a tested preset for this graphics card, at the first start
+    // v1.0.6 (Dec 10): Safe mode after a crash. The last run crashed (last-run-crashed.txt, written below): offer to
+    // start once with the simplest graphics (TEK_SAFE_MODE=1, ps2_host_settings.cpp; settings.toml stays as it is).
+    // Tests: no box (TEK_TEST_BUG_REPORT_URL set) = yes; TEK_TEST_SAFE_ANSWER=no = no.
+    {
+        const std::wstring marker = g_data + L"\\last-run-crashed.txt";
+        wchar_t have[8];
+        if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES && !GetEnvironmentVariableW(L"TEK_SAFE_MODE", have, 8))
+        {
+            std::wstring code;
+            HANDLE mf = CreateFileW(marker.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (mf != INVALID_HANDLE_VALUE)
+            {
+                char mb[64] = {};
+                DWORD r = 0;
+                ReadFile(mf, mb, sizeof(mb) - 1, &r, nullptr);
+                CloseHandle(mf);
+                for (DWORD i = 0; i < r && mb[i] != '\r' && mb[i] != '\n'; ++i)
+                    code += (wchar_t)mb[i];
+            }
+            wchar_t test[8], answer[8] = {};
+            const bool quiet = GetEnvironmentVariableW(L"TEK_TEST_BUG_REPORT_URL", test, 8) > 0;
+            GetEnvironmentVariableW(L"TEK_TEST_SAFE_ANSWER", answer, 8);
+            const std::wstring msg = L"Last time, The Punisher closed because of an error" + (code.empty() ? L"" : L" (code " + code + L")") +
+                                     L".\n\nStart in Safe mode this time? Safe mode uses the simplest graphics: Direct3D 11, "
+                                     L"2x resolution, no HD textures, no extra effects. Only for this start: your settings "
+                                     L"don't change.\n\nYes: Safe mode. No: start as normal.";
+            const bool yes = quiet ? _wcsicmp(answer, L"no") != 0
+                                   : MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES;
+            if (yes)
+            {
+                SetEnvironmentVariableW(L"TEK_SAFE_MODE", L"1");
+                SetEnvironmentVariableW(L"TEK_SAFE_MODE_WHY", (L"the last run crashed" + (code.empty() ? L"" : L", code " + code)).c_str());
+            }
+            if (log != INVALID_HANDLE_VALUE)
+                writeUtf8(log, yes ? L"[launcher] the last run crashed: this start is in SAFE MODE (the player said yes)\r\n"
+                                   : L"[launcher] the last run crashed: Safe mode offered, the player chose a normal start\r\n");
+        }
+    }
     const BOOL started = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, inherit, 0, nullptr, dir.c_str(), &si, &pi);
     if (log != INVALID_HANDLE_VALUE)
         CloseHandle(log); // the game holds its own copy
@@ -928,6 +1146,25 @@ static int play(const std::vector<std::wstring> &args)
             writeUtf8(f, line);
             CloseHandle(f);
         }
+    }
+    removePersonalFromLogs(); // before anything opens the logs folder for a report
+    // v1.0.6: a crash = the next start offers Safe mode (above); a normal end = back to normal
+    {
+        const std::wstring marker = g_data + L"\\last-run-crashed.txt";
+        if (code >= 0xC0000000u)
+        {
+            HANDLE mf = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (mf != INVALID_HANDLE_VALUE)
+            {
+                char mb[32];
+                const int n = snprintf(mb, sizeof(mb), "0x%08lX\r\n", (unsigned long)code);
+                DWORD w = 0;
+                WriteFile(mf, mb, (DWORD)n, &w, nullptr);
+                CloseHandle(mf);
+            }
+        }
+        else if (code == 0)
+            DeleteFileW(marker.c_str());
     }
     if (code >= 0xC0000000u)
         offerBugReport(code);

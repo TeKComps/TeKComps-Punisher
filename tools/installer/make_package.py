@@ -71,6 +71,8 @@ def main():
     # top level
     copy(a.launcher, T('TeKComps Punisher.exe'))
     copy(S('tools', 'installer', 'recomplauncher.json'), T('recomplauncher.json'))
+    # v1.0.6: the graphics card presets the launcher offers at the first start (only tested ones are offered)
+    copy(S('tools', 'launcher', 'gpu-presets.txt'), T('gpu-presets.txt'))
     copy(S('tools', 'installer', 'package-README.md'), T('README.md'))
     copy(S('licenses', 'GPL-3.0.txt'), T('LICENSE.txt'))
     copy(S('NOTICES.md'), T('NOTICES.md'))
@@ -83,7 +85,8 @@ def main():
     # engine\ : what rebuild-from-iso.ps1 puts next to the exe, minus the exe (built on the player's PC)
     eng = T('engine')
     copy(S('assets', 'splash.png'), os.path.join(eng, 'tekcomps', 'splash.png'))
-    for n in ('intro.wav', 'intro-tek.wav', 'tek-logo-1024.png', 'tek-mark-512.png', 'tek-tile-256.png'):
+    # v1.0.6 (TeK, Dec 10): the public package has the public intro sound, not TeK's own recording (intro-tek.wav)
+    for n in ('intro.wav', 'intro-public.wav', 'tek-logo-1024.png', 'tek-mark-512.png', 'tek-tile-256.png'):
         copy(S('assets', 'brand', n), os.path.join(eng, 'tekcomps', 'brand', n))
     copy(S('tools', 'benchmark', 'benchmark.ps1'), os.path.join(eng, 'tekcomps', 'benchmark.ps1'))
     if os.path.exists(S('tools', 'benchmark', 'BENCHMARK.bat')):

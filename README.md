@@ -27,7 +27,14 @@ emulator wrapper.
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
-> **v1.0.5 is a huge update: everyone should be on it.** Your game now gets the same HD look as the developer's:
+> **v1.0.6 makes the game safer on every graphics card, NVIDIA and Intel too:** a Safe mode offer after a crash,
+> crash reports with a minidump, a PC check at the top of every log, the ready-made shaders only on the card they
+> were made on, AMD's FSR 4 / frame generation only on AMD cards, a "Your graphics card" screen at the first start
+> that sets the game up for AMD, NVIDIA or Intel, a Safe mode switch in F1, a skippable intro and a new splash sound
+> ([what's new and what was tested](../../releases/tag/v1.0.6)). The NVIDIA glitches some players see are not fixed
+> yet: please send a screenshot with your log.
+>
+> **v1.0.5 was a huge update.** Your game now gets the same HD look as the developer's:
 > PC key pictures instead of PlayStation buttons, HD fonts, HD level textures and the HD intro, all made from your
 > own disc. Plus ready-made shaders (no compiling while you play), Esc no longer quits, the intro always plays, the
 > save questions start on YES, and much less lag at high resolutions. Every setting and four fresh installs were
@@ -37,7 +44,7 @@ emulator wrapper.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.5-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.6-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -83,14 +90,14 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.5 |
+| | PlayStation 2 | TeKComps Punisher v1.0.6 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
 | Screen shape | 4:3 | 4:3, 16:9, 21:9 or stretch; a wider view in widescreen (Hor+, field of view 80-130%); HUD position, size, opacity |
 | Input lag (button to screen) | - | measured about 70 ms (77 ms with frame generation); AMD Anti-Lag 2 on AMD GPUs that have it |
-| Upscaling | - | optional AMD FSR 4 (best on Radeon RX 7000 / 9000; others get FSR 3.1) |
-| Frame generation | - | optional: 120 pictures a second from the game's 60 (Windows 11, Vulkan 1.3; where it can't run, the menu greys it out and says why) |
+| Upscaling | - | optional AMD FSR 4 on AMD graphics cards (best on Radeon RX 7000 / 9000; older AMD cards get FSR 3.1) |
+| Frame generation | - | optional on AMD graphics cards: 120 pictures a second from the game's 60 (Windows 11, Vulkan 1.3; where it can't run, the menu greys it out and says why) |
 | Controls | DualShock 2 | mouse and keyboard (1:1 mouse aim, every key remappable), Xbox and PlayStation controllers, up to 4 players |
 | On-screen prompts | controller buttons | your PC keys while you use the keyboard ("Press E"), your controller's icons when you use one |
 | Achievements | - | 18, with a pop-up, kept on your PC |
@@ -149,6 +156,7 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Performance | Game clock | 120 Hz is a test: gameplay can't hold it yet | 60 Hz |
 | Graphics | Graphics API | PCSX2's renderer on Direct3D 11 or Vulkan (they look and run the same here) | Direct3D 11 |
 | Graphics | Picture path | Copy (through the CPU, tested longest) or Direct (PCSX2 shows the picture itself, less lag) | Copy |
+| Graphics | Safe mode | The simplest graphics (Direct3D 11, Copy, 2x, no HD, no extras) for when the picture looks broken; your other settings are kept | Off |
 | Graphics | Internal resolution | 2x to 8x the PS2's 640 x 448 (for 6x and 8x set Picture path to Direct) | 3x (1920 x 1344) |
 | Graphics | HD textures | Sharp HD fonts and HUD (made from your disc at setup); Off = the game's own look, with the PC key pictures kept | On |
 | Graphics | HD level textures | Sharper walls, signs and floors (made from your disc at setup with the HD option); Off = HD fonts and HUD only | On |
@@ -171,7 +179,7 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Gameplay | Pause in background | The game holds still while another window is in front | Off |
 | Gameplay | PC words and key icons | The game's words and icons name your PC keys while you use them ("Press E") | On |
 | Gameplay | Controller button icons | Automatic (PlayStation icons for a PlayStation controller, Xbox for others), Xbox or PlayStation | Automatic |
-| Gameplay | Skip the intro movie | Starts at the title screen (the movie still plays from Extras) | Off |
+| Gameplay | Skip the intro movie | Starts at the title screen (the movie still plays from Extras). Without it, Enter / A / Start skips the intro after its first 3 seconds | Off |
 | Gameplay | Version | Original (uncensored: full color in special interrogations) or Standard (as released) | asked on the first start |
 | Gameplay | Unlock all bonus content | Every Extras item open (your save isn't changed) | Off |
 
@@ -209,6 +217,21 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   cutscene sound on RTX 3060/5070; the freeze at the first interrogation was found and fixed in v1.0.4, on every
   graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
   have a problem, please report it (see Reporting a bug).
+- **NVIDIA: graphical glitches** have been reported on RTX 4090s (v1.0.5, drivers 621.xx). The logs showed no error,
+  and the cause is still unknown: v1.0.6 doesn't fix them. Please send a **screenshot** of the glitch with your newest
+  log; say if they go away with **F1 > Graphics > Picture path: Direct** or in **Safe mode** (F1 > Graphics > Safe
+  mode; restart after either). On NVIDIA driver 621.01-621.11 (reported picture problems, fixed in NVIDIA's 621.12
+  hotfix) the game asks you to update the driver.
+- **New in v1.0.6:** at the first start the game shows **"Your graphics card"** (AMD, NVIDIA or Intel; the one on
+  your PC is already picked) and sets the game up for it: AMD = tested on a Radeon RX 9070 XT; NVIDIA and Intel = the
+  safest settings for them (Direct3D 11, Copy, 3x or 2x, HD on, nothing AMD-only), not played on a real NVIDIA or
+  Intel card yet. **The settings take effect the next time you start the game.** Or keep your settings; change
+  everything any time in F1. **The intro can be skipped** after its first 3 seconds (Enter / A / Start; a "Skip"
+  hint shows). **After a crash** the next start offers **Safe mode** (Direct3D 11, 2x, no HD, no extra effects; for
+  that start only; or turn it on yourself in F1 > Graphics), and the crash leaves `crash-<date-time>.dmp` and `.txt` in `recompdata\logs` for the report. Every game log
+  starts with a **PC check** (graphics cards, driver, screens, CPU, memory, disk, overlays, plain warnings). The
+  ready-made shaders are only used on the card and driver they were made on; **FSR 4, frame generation and Anti-Lag 2
+  are AMD-only** (F1 greys them out on other cards and says why).
 - **A short hitch at the start of the first mission:** while Frank walks down the street and the truck drives by (a
   cutscene, before you have control), the picture drops to about 42-55 fps for a couple of seconds: three pauses of
   about a quarter of a second while the game loads the rest of the level. Gameplay after it is a steady 60. It's in
@@ -285,7 +308,12 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 - **After a crash** (v1.0.4 and newer, started with `TeKComps Punisher.exe`): answer **Yes** to "Report it on GitHub?".
   The bug report form opens with your version, Windows, CPU and graphics card filled in, and your logs folder opens
-  with the newest log selected: drag it into the form, say what you were doing, press Submit.
+  with the newest log selected: drag it into the form, say what you were doing, press Submit. From v1.0.6 also drag
+  in the newest `crash-*.txt` from the same folder. **Your privacy:** GitHub issues are public. From v1.0.6 the logs
+  and crash notes are cleaned when the game ends: your user folder shows as `%USERPROFILE%`, your Windows user name
+  as `<user>` and your PC's name as `<pc>`. The `crash-*.dmp` (where exactly it crashed) can't be cleaned and may
+  hold your Windows user name in file paths: add it only if you're fine with that; the log and the `.txt` are enough
+  to start.
 - **Any other time:** open [a bug report](../../issues/new?template=bug_report.yml) and fill it in. Attach your newest
   `recompdata\logs\game-*.log` (the one from the run with the problem; its top already lists your PC) and
   `recompdata\game\settings.toml`. In RecompLauncher: the game's page > **Open Logs Folder**.
@@ -335,7 +363,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.5 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.6 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

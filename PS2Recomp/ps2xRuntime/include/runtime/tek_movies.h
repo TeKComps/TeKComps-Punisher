@@ -14,7 +14,7 @@ namespace tek_movies
     // movies, and players click the window when it opens. True while a game movie is playing (its player stepped in
     // the last 0.25 s); secondsIn = time since it started. The pad then lets only Start and the face buttons skip it,
     // and nothing in its first second (ps2_pad.cpp).
-    bool gameMoviePlaying(double &secondsIn, bool &noSkip); // noSkip: the intro (never skipped)
+    bool gameMoviePlaying(double &secondsIn, bool &noSkip); // noSkip: the intro (v1.0.6: skippable after 3 s, Pad.cpp)
     void draw(float x, float y, float w, float h); // main thread: over the game's picture (x, y, w, h)
 }
 

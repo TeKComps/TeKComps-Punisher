@@ -57,10 +57,17 @@ namespace ps2_syscalls
             imr = runtime->memory().gs().imr;
         }
 
-        RUNTIME_LOG("PS2 GsGetIMR: Returning IMR=0x" << std::hex << imr
-                                                     << " pc=0x" << ctx->pc
-                                                     << " ra=0x" << getRegU32(ctx, 31)
-                                                     << std::dec << std::endl);
+        // v1.0.6: only the first 10 (the game calls this ~240 times a second: 98% of a log was these two lines, and a
+        // player report, cut at 2 MB, lost the start of the log with the PC check and the settings)
+        static int s_logged = 0;
+        if (s_logged < 10)
+        {
+            ++s_logged;
+            RUNTIME_LOG("PS2 GsGetIMR: Returning IMR=0x" << std::hex << imr
+                                                         << " pc=0x" << ctx->pc
+                                                         << " ra=0x" << getRegU32(ctx, 31)
+                                                         << std::dec << (s_logged == 10 ? " (no more of these logged)" : "") << std::endl);
+        }
 
         setReturnU64(ctx, imr); // Return in $v0/$v1
     }
@@ -79,13 +86,18 @@ namespace ps2_syscalls
             oldImr = runtime->memory().gs().imr;
             runtime->memory().gs().imr = newImr;
         }
-        RUNTIME_LOG("PS2 GsPutIMR: " << " new=0x" << newImr
-                                     << " a0_64=0x" << GPR_U64(ctx, 4)
-                                     << " a0_32=0x" << getRegU32(ctx, 4)
-                                     << " a1_32=0x" << getRegU32(ctx, 5)
-                                     << " pc=0x" << ctx->pc
-                                     << " ra=0x" << getRegU32(ctx, 31)
-                                     << std::dec << std::endl);
+        static int s_logged = 0; // v1.0.6: only the first 10 (see GsGetIMR)
+        if (s_logged < 10)
+        {
+            ++s_logged;
+            RUNTIME_LOG("PS2 GsPutIMR: " << " new=0x" << newImr
+                                         << " a0_64=0x" << GPR_U64(ctx, 4)
+                                         << " a0_32=0x" << getRegU32(ctx, 4)
+                                         << " a1_32=0x" << getRegU32(ctx, 5)
+                                         << " pc=0x" << ctx->pc
+                                         << " ra=0x" << getRegU32(ctx, 31)
+                                         << std::dec << (s_logged == 10 ? " (no more of these logged)" : "") << std::endl);
+        }
         setReturnU64(ctx, oldImr);
     }
 

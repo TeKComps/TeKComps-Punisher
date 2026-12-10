@@ -3,6 +3,8 @@
 #include "runtime/ps2_host_update.h"
 #if defined(_WIN32)
 #include "runtime/tek_vk_output.h"
+#include "runtime/tek_pc_check.h"
+#include "runtime/tek_live_settings.h"
 #endif
 #include "games_database.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
@@ -239,10 +241,18 @@ int main(int argc, char *argv[])
 #if defined(_WIN32)
     sendUnseenOutputToLogs(argc > 0 ? argv[0] : nullptr);
     tek_vkout::installCrashNote(); // Dec 9 (v1.0.3): a crash note in the log with D3D11 too
+    tek_pc::installCrashCatcher(); // v1.0.6: + a minidump and crash-<time>.txt in the logs folder
 #endif
     setupTerminateLogger();
     // before anything reads a VENDETTA_* switch: the settings fill in the ones the environment doesn't set
     ps2_host_settings::load(argc > 0 ? argv[0] : nullptr);
+#if defined(_WIN32)
+    tek_pc::logStartupCheck(); // v1.0.6: the start-up system check in the log ([pc] lines)
+#endif
+    // v1.0.6: the launcher asks for the graphics card screen (TEK_GPU_ASK): the game's first movie waits from the very
+    // start until it is closed (tek_settings_menu.cpp shows it; it lets go when there's nothing to show)
+    if (const char *gpuAsk = std::getenv("TEK_GPU_ASK"); gpuAsk && *gpuAsk)
+        tek_live::choiceOpen().store(true, std::memory_order_relaxed);
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
     // --settings: the TeKComps settings program (the F1 menu in its own window, PLAY starts the game)
     for (int i = 1; i < argc; ++i)

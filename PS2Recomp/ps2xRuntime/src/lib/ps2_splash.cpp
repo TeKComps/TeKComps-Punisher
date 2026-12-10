@@ -22,6 +22,11 @@
 // tools\branding\make-brand-assets.ps1) comes in as three color copies that snap together on the loudest moment of
 // TeK's own recorded sound (tekcomps\brand\intro-tek.wav, tools\branding\make-intro-sound.ps1), then "TeKComps"
 // fades in under it, then everything fades to black and the game's own intro (Volition / THQ) plays in full.
+// v1.0.6 (TeK, Dec 10: "for the public ver take out my sound ... and make it look better for the user. all my builds i
+// want to keep that"): the public package has no intro-tek.wav; then the sound is intro-public.wav (made from sine
+// waves and noise, tools\branding\make_public_intro_sound.py) with its hit lined up on the logo's snap (measured from
+// the file), and the public look: a soft blue glow behind the logo and "Press any key to skip". With intro-tek.wav
+// (TeK's builds) everything is as before.
 namespace ps2_splash
 {
     namespace
@@ -44,7 +49,7 @@ namespace ps2_splash
         std::atomic<State> g_state{State::NotStarted};
         std::mutex g_mutex;
         std::condition_variable g_doneCv;
-        std::atomic<int64_t> g_soundStartNs{0}; // steady clock time the sound should start (0 = not yet)
+        std::atomic<int64_t> g_hitNs{0};        // steady clock time of the logo's snap (0 = not yet): the sound's hit lands here
         std::atomic<bool> g_soundStop{false};   // skipped: fade the sound out quickly
 
         const std::filesystem::path kBrand = std::filesystem::path("tekcomps") / "brand";
@@ -122,12 +127,26 @@ namespace ps2_splash
         {
             std::vector<int16_t> lr;
             int rate = 0;
+            double hitAt = kHitAt - kSoundAt; // seconds into the sound of its hit (TeK's: 0.12 s, as before)
         };
+
+        // TeK's builds have his recorded sound; the public package doesn't (and gets the public look)
+        bool publicLook()
+        {
+            static const bool pub = []
+            {
+                std::error_code ec;
+                return !std::filesystem::exists(kBrand / "intro-tek.wav", ec);
+            }();
+            return pub;
+        }
         Sound loadSound()
         {
             Sound s;
             std::filesystem::path path = kBrand / "intro-tek.wav";
             std::error_code ec;
+            if (!std::filesystem::exists(path, ec))
+                path = kBrand / "intro-public.wav";
             if (!std::filesystem::exists(path, ec))
                 path = kBrand / "intro.wav";
             std::ifstream in(path, std::ios::binary);
@@ -162,6 +181,25 @@ namespace ps2_splash
             }
             if (s.rate <= 0)
                 s.lr.clear();
+            // not TeK's sound: its hit = its loudest 10 ms in the first 1.5 s (lands on the logo's snap)
+            if (!s.lr.empty() && path.filename() != "intro-tek.wav")
+            {
+                const size_t win = static_cast<size_t>(s.rate / 100), frames = s.lr.size() / 2;
+                const size_t end = std::min(frames, static_cast<size_t>(s.rate * 3 / 2));
+                double best = -1.0;
+                for (size_t at = 0; at + win <= end; at += win / 2)
+                {
+                    double e = 0.0;
+                    for (size_t j = at; j < at + win; ++j)
+                        e += static_cast<double>(s.lr[j * 2]) * s.lr[j * 2] + static_cast<double>(s.lr[j * 2 + 1]) * s.lr[j * 2 + 1];
+                    if (e > best)
+                    {
+                        best = e;
+                        s.hitAt = static_cast<double>(at + win / 2) / s.rate;
+                    }
+                }
+                std::fprintf(stderr, "[splash] the sound's hit is %.3f s in: lined up with the logo's snap\n", s.hitAt);
+            }
             std::fprintf(stderr, "[splash] intro sound: %s (%.2f s)\n", s.lr.empty() ? "none (not 16-bit PCM)" : path.string().c_str(),
                          s.lr.empty() ? 0.0 : static_cast<double>(s.lr.size() / 2) / s.rate);
             return s;
@@ -220,7 +258,7 @@ namespace ps2_splash
                 }
             }
             start = GetTime();
-            g_soundStartNs.store(nowNs() + static_cast<int64_t>(kSoundAt * 1e9));
+            g_hitNs.store(nowNs() + static_cast<int64_t>(kHitAt * 1e9));
             g_state.store(State::Running);
             std::fprintf(stderr, "[splash] showing %s (%dx%d)\n", pictureFile().string().c_str(), logo.width, logo.height);
             // TEK_SPLASH_RENDER=<folder>: draw the whole intro at 60 frames a second, 1920x1080, into
@@ -247,7 +285,7 @@ namespace ps2_splash
                 UnloadRenderTexture(rt);
                 std::fprintf(stderr, "[splash] rendered %d frames (60/s) to %s\n", frames, dir);
                 start = GetTime();
-                g_soundStartNs.store(nowNs() + static_cast<int64_t>(kSoundAt * 1e9));
+                g_hitNs.store(nowNs() + static_cast<int64_t>(kHitAt * 1e9));
             }
         }
 
@@ -331,6 +369,18 @@ namespace ps2_splash
         const float cx = screenWidth * 0.5f, cy = screenHeight * 0.43f;
         const Rectangle src{0.0f, 0.0f, static_cast<float>(logo.width), static_cast<float>(logo.height)};
         const unsigned char a = static_cast<unsigned char>(255.0 * fade * in + 0.5);
+
+        // the public look: a soft blue glow behind the logo, brightest on the snap, then a calm low glow
+        if (publicLook())
+        {
+            const double g = (hit ? 0.10 + 0.22 * std::exp(-after * 4.0) : 0.10 * in) * fade * sy;
+            if (g > 0.003)
+            {
+                const unsigned char ga = static_cast<unsigned char>(255.0 * std::min(1.0, g));
+                DrawCircleGradient(static_cast<int>(cx), static_cast<int>(cy), baseH * 0.95f * push * sx, Color{70, 110, 255, ga},
+                                   Color{0, 0, 0, 0});
+            }
+        }
 
         // color split: wide before the snap, then a soft "breathing" of 0.3-0.9% of the width, wider in the bursts
         const bool burst = (t > 1.05 && t < 1.14) || (t > 1.86 && t < 1.93);
@@ -439,6 +489,27 @@ namespace ps2_splash
                 DrawText(line, static_cast<int>(cx - MeasureText(line, s2) * 0.5f), static_cast<int>(y + s * 1.1f), s2, dim);
             }
         }
+
+        // the public look: "Press any key to skip", small and dim at the bottom (in at 0.6 s, out with the rest)
+        if (publicLook())
+        {
+            const double ka = smooth((t - 0.6) / 0.4) * fade * (outP > 0.0 && !skipped ? 1.0 - smooth(outP / 0.25) : 1.0);
+            if (ka > 0.0)
+            {
+                const char *hint = "Press any key to skip";
+                const float hs = std::max(13.0f, screenHeight * 0.019f);
+                const Color hc{150, 154, 168, static_cast<unsigned char>(ka * 190.0)};
+                const float hy = screenHeight * 0.93f - hs;
+                if (fontLoaded)
+                {
+                    const Vector2 m = MeasureTextEx(font, hint, hs, hs * 0.12f);
+                    DrawTextEx(font, hint, Vector2{cx - m.x * 0.5f, hy}, hs, hs * 0.12f, hc);
+                }
+                else
+                    DrawText(hint, static_cast<int>(cx - MeasureText(hint, static_cast<int>(hs)) * 0.5f), static_cast<int>(hy),
+                             static_cast<int>(hs), hc);
+            }
+        }
     }
 
     void mixSound(int16_t *stereo, size_t frames, int rate)
@@ -454,9 +525,10 @@ namespace ps2_splash
         static float stopGain = 1.0f;
         if (finishedSound || sound.lr.empty() || !stereo || rate <= 0)
             return;
-        const int64_t startNs = g_soundStartNs.load(std::memory_order_relaxed);
-        if (startNs == 0)
+        const int64_t hitNs = g_hitNs.load(std::memory_order_relaxed);
+        if (hitNs == 0)
             return;
+        const int64_t startNs = hitNs - static_cast<int64_t>(sound.hitAt * 1e9);
         const double step = static_cast<double>(sound.rate) / rate;
         if (position < 0.0)
         {

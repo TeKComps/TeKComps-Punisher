@@ -399,6 +399,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_text_swaps.cpp
     src/lib/ps2_splash.cpp
     src/lib/tek_live_settings.cpp
+    src/lib/tek_pc_check.cpp
     src/lib/tek_direct_present.cpp
     src/lib/tek_achievements.cpp
     src/lib/tek_latency.cpp

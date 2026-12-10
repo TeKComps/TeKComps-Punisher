@@ -16,6 +16,7 @@
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_live_settings.h"
 #include "runtime/ps2_pad_rumble.h"
+#include "runtime/tek_pc_check.h"
 
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
@@ -1452,7 +1453,10 @@ void main()
         static const Options o = []
         {
             Options x;
-            x.fsr4 = envOn("TEK_FSR4");
+            // v1.0.6 (Dec 10, NVIDIA reports): AMD's DLLs (fsr\amd_fidelityfx_*.dll) and Anti-Lag 2 only on an AMD card
+            x.fsr4 = envOn("TEK_FSR4") && amdOnlyUnavailable().empty();
+            if (envOn("TEK_FSR4") && !x.fsr4)
+                std::fprintf(stderr, "[vkout] FSR 4 off: %s\n", amdOnlyUnavailable().c_str());
             x.quality = std::clamp(static_cast<int>(envNum("TEK_FSR4_QUALITY", 0)), 0, 4);
             x.sharpness = static_cast<float>(std::clamp(envNum("TEK_FSR4_SHARPNESS", 0.3), 0.0, 1.0));
             x.motion = static_cast<int>(envNum("TEK_VK_MOTION", 0)); // measured Dec 5: camera vectors lose to zero (orbit parallax)
@@ -1504,10 +1508,24 @@ void main()
         return scale;
     }
 
+    std::string amdOnlyUnavailable()
+    {
+        static const std::string why = []
+        {
+            if (tek_pc::isAmd())
+                return std::string();
+            const unsigned v = tek_pc::mainGpu().vendor;
+            return std::string("AMD graphics cards only; this PC: ") + (v ? tek_pc::vendorName(v) : "unknown card");
+        }();
+        return why;
+    }
+
     std::string frameGenUnavailable()
     {
         static const std::string why = []
         {
+            if (const std::string amd = amdOnlyUnavailable(); !amd.empty())
+                return amd;
             OSVERSIONINFOEXW osv{};
             osv.dwOSVersionInfoSize = sizeof(osv);
             using RtlGetVersionFn = LONG(WINAPI *)(OSVERSIONINFOEXW *);
@@ -1638,6 +1656,7 @@ void main()
                 }
             }
             std::fflush(stderr);
+            tek_pc::writeCrashDump(ep); // v1.0.6: a minidump + crash-<time>.txt in the logs folder
             return EXCEPTION_CONTINUE_SEARCH;
         }
     }

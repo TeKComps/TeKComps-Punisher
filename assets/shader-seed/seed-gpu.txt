@@ -1,0 +1,6 @@
+# The graphics card and driver the shader seed was made on (TeK's PC, Dec 9, 2026). v1.0.6: the seed is only used
+# on this exact card + driver; anywhere else PCSX2 compiles its own shaders (gs_gpu_pcsx2bridge.cpp).
+name=AMD Radeon RX 9070 XT
+vendor=1002
+device=7550
+driver=32.0.32029.2010

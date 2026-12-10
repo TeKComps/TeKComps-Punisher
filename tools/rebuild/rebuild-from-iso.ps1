@@ -129,8 +129,11 @@ $game = Join-Path $Work 'game'
 New-Item -ItemType Directory -Force $game, "$game\tekcomps\brand", "$game\licenses" | Out-Null
 Copy-Item -LiteralPath $built (Join-Path $game $ExeName)
 Copy-Item "$src\assets\splash.png" "$game\tekcomps\"
-Copy-Item "$src\assets\brand\intro.wav", "$src\assets\brand\intro-tek.wav", "$src\assets\brand\tek-logo-1024.png",
+Copy-Item "$src\assets\brand\intro.wav", "$src\assets\brand\intro-public.wav", "$src\assets\brand\tek-logo-1024.png",
     "$src\assets\brand\tek-mark-512.png", "$src\assets\brand\tek-tile-256.png" "$game\tekcomps\brand\"
+# TeK's own recorded intro sound: only in his source (v1.0.6: the public source leaves it out, .gitattributes); with it
+# the splash plays his sound and his look, without it the public sound and look (ps2_splash.cpp)
+if (Test-Path "$src\assets\brand\intro-tek.wav") { Copy-Item "$src\assets\brand\intro-tek.wav" "$game\tekcomps\brand\" }
 Copy-Item "$src\tools\benchmark\benchmark.ps1" "$game\tekcomps\"
 if (Test-Path "$src\tools\benchmark\BENCHMARK.bat") { Copy-Item "$src\tools\benchmark\BENCHMARK.bat" $game }
 Copy-Item "$src\licenses\*" "$game\licenses\" -Recurse

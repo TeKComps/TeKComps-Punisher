@@ -1,6 +1,6 @@
 # TeKComps HD HUD: the game pictures (PCSX2 dump names) made sharp on the player's PC, and the Real-ESRGAN model for each.
 # art = realesrgan-x4plus-anime (line art: skull, frame, ammo); photo = realesrgan-x4plus (the bars). Names only: no game data.
-# Chosen Dec 5-6, 2026 from a Crackhouse dump (claude-work\polish-2026-12-05\hud-hd); 4x, used as they come out.
+# Chosen Dec 5-6, 2026 from a Crackhouse dump (Dec 5-6 HUD dump); 4x, used as they come out.
 art 10aa3f68217fbd7e-a31d7692a97a5250-00001a13.png
 art 6e23e407dae2e8e8-e2527d4985f9da4-00001953.png
 art 6f1f640f53a9033b-a31d7692a97a5250-00001a13.png

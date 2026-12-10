@@ -306,6 +306,8 @@ def main():
     ap.add_argument('--schema')
     ap.add_argument('--pylib')
     ap.add_argument('--repo', help='with --disc: also scan every file git tracks here for game text')
+    ap.add_argument('--secret-file', help='a file holding a secret (an API key): the release must not contain it '
+                    '(compared only, never printed). Also from the TEK_SECRET_FILE environment variable')
     a = ap.parse_args()
     fails = []
     zips = [f for f in os.listdir(a.folder) if f.endswith('-windows-x64.zip')]
@@ -337,9 +339,10 @@ def main():
     else:
         text = None
     oz_key = None
-    kp = r'D:\TeK Brain\Sync\oz-api-key.txt'
-    if os.path.exists(kp):
+    kp = a.secret_file or os.environ.get('TEK_SECRET_FILE', '')
+    if kp and os.path.exists(kp):
         oz_key = open(kp, 'rb').read().strip() or None   # compared only, never printed
+        print('  secret file: compared, not found unless reported below')
 
     z, names = check_zip(os.path.join(a.folder, zips[0]), fails, disc, 'package', oz_key, text)
     for need in ('LICENSE.txt', 'NOTICES.md', 'README.md', 'recomplauncher.json', 'TeKComps Punisher.exe'):

@@ -39,6 +39,9 @@ namespace tek_vkout
     int fsrRenderScale(int scaleAsked);
     // Why frame generation cannot run on this PC, in plain words ("needs Windows 11", "fsr files missing"), or empty.
     std::string frameGenUnavailable();
+    // v1.0.6: why AMD's FSR 4 / frame generation / Anti-Lag 2 can't be used ("AMD graphics cards only; this PC:
+    // NVIDIA"), or empty on an AMD card (tek_pc::mainGpu(); test: TEK_TEST_GPU)
+    std::string amdOnlyUnavailable();
     // Why Vulkan can't start on this PC ("no Vulkan on this PC", "no Vulkan graphics card", the Vulkan output's own
     // reason if it failed), or empty. Checked once per run (Dec 7 night). Test: TEK_FAKE_NO_VULKAN=1.
     std::string vulkanUnavailable();

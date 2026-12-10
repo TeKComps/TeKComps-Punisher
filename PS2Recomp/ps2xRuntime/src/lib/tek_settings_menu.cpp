@@ -10,6 +10,8 @@
 #include "runtime/tek_direct_present.h"
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_version.h"
+#include "runtime/tek_pc_check.h"
+#include "runtime/tek_movies.h"
 #include "runtime/ps2_pad_rumble.h"
 #include <ctime>
 
@@ -20,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -142,6 +145,7 @@ namespace tek_settings_menu
             bool fsr4 = false;     // TEK_FSR4
             int fsrQuality = 0;    // TEK_FSR4_QUALITY 0-4
             bool frameGen = false; // TEK_FRAMEGEN
+            bool safeMode = false; // v1.0.6: TEK_SAFE_MODE_ON (ps2_host_settings.cpp sets it when Safe mode is on)
             int contentVersion = 0; // 0 not chosen, 1 Standard, 2 Original (TEK_CONTENT_VERSION; tek_content.h)
             bool unlockExtras = false; // TEK_UNLOCK_EXTRAS
         } g_start;
@@ -429,6 +433,7 @@ namespace tek_settings_menu
             v.fsr4 = on("TEK_FSR4");
             v.fsrQuality = env("TEK_FSR4_QUALITY") ? std::clamp(std::atoi(env("TEK_FSR4_QUALITY")), 0, 4) : 0;
             v.frameGen = on("TEK_FRAMEGEN");
+            v.safeMode = on("TEK_SAFE_MODE_ON");
             v.contentVersion = tek_live::values().contentVersion.load();
             v.unlockExtras = tek_live::values().unlockExtras.load();
             g_now = g_start;
@@ -757,6 +762,15 @@ namespace tek_settings_menu
             if (combo("##present", &g_now.present, {"Copy (as before)", "Direct (faster, new)"}))
                 saveValue("graphics", "present", quoted(g_now.present ? "direct" : "copy"));
 
+            // v1.0.6 (NVIDIA glitch study): Safe mode without editing settings.toml. On: [graphics] safe_mode = true,
+            // the next starts use the simplest graphics (ps2_host_settings.cpp) until it's turned off; the other
+            // settings stay in the file as they are.
+            row("Safe mode", "The simplest graphics, for when the picture looks broken or the game crashes: Direct3D 11, Copy, "
+                             "2x, no HD textures, no extras. Your other settings are kept: turn it off to use them again.",
+                g_now.safeMode != g_start.safeMode);
+            if (toggle("##safemode", &g_now.safeMode))
+                saveValue("graphics", "safe_mode", g_now.safeMode ? "true" : "false");
+
             row("Internal resolution", "How sharp the 3-D is: times the PS2's 640 x 448. Higher costs more each frame. For 6x and 8x set Picture path to Direct.",
                 g_now.resolution != g_start.resolution);
             {
@@ -803,8 +817,13 @@ namespace tek_settings_menu
                     setOutput(output);
             }
             const bool vk = g_now.output == 1 && g_now.present == 0;
-            ImGui::BeginDisabled(!vk);
-            row(vk ? "FSR 4 upscaling" : "FSR 4 upscaling (needs Picture output: Vulkan, Picture path: Copy)",
+            // v1.0.6: FSR 4 is AMD's (its DLLs never load on NVIDIA / Intel)
+            const std::string amdBlock = tek_vkout::amdOnlyUnavailable();
+            ImGui::BeginDisabled(!vk || !amdBlock.empty());
+            const std::string fsrLabel = !amdBlock.empty() ? "FSR 4 upscaling (" + amdBlock + ")"
+                                         : vk ? std::string("FSR 4 upscaling")
+                                              : std::string("FSR 4 upscaling (needs Picture output: Vulkan, Picture path: Copy)");
+            row(fsrLabel.c_str(),
                 "AMD's AI upscaler sharpens the picture to your screen. Best on Radeon RX 7000 / 9000 (others get FSR 3.1). "
                 "The mode sets how sharp the game draws before it. Next start.",
                 g_now.fsr4 != g_start.fsr4 || g_now.fsrQuality != g_start.fsrQuality);
@@ -1099,10 +1118,17 @@ namespace tek_settings_menu
         bool g_choiceShot = false, g_choicePickedShot = false;
         double g_choicePickedAt = -1.0;
 
-        bool choiceNeeded()
+        // v1.0.6: the graphics card screen comes first when the launcher asks for it (see "graphics card choice" below)
+        bool g_gpuNeeded = false;
+        double g_skipAge = -1.0; // the movie skip hint (see "the achievement toast" below): seconds since it may show
+
+        bool versionNeeded()
         {
             return !g_appMode && tek_live::values().contentVersion.load(std::memory_order_relaxed) == 0;
         }
+
+        // a first-start screen is up (the graphics card, then the version): the game waits
+        bool choiceNeeded() { return g_gpuNeeded || versionNeeded(); }
 
         void chooseVersion(int version, const char *why)
         {
@@ -1232,6 +1258,253 @@ namespace tek_settings_menu
                 ImGui::EndDisabled();
                 if (go && g_choicePicked != 0)
                     chooseVersion(g_choicePicked, "Continue");
+            }
+            ImGui::End();
+        }
+
+        // ---- the graphics card choice (v1.0.6, TeK, Dec 10: "asking if they got amd or nvidia and set it up best for
+        // that system"; in this screen's look, and it says the settings take effect at the next start) ---------------
+        // The launcher sets TEK_GPU_ASK=<install>\gpu-presets.txt, TEK_GPU_REMEMBER=<data>\gpu-preset.txt and
+        // TEK_GPU_ID=<its card ID> at the first start and when the graphics card changes. One card per [amd] / [nvidia]
+        // / [intel] section of that file (tested =, summary =, "section.key = value" lines), the one in this PC picked;
+        // or "Keep my settings". The pick is written into settings.toml with F1's own writer; every one of those
+        // settings is a next-start setting, so they're used from the next start (the screen says so). Shown before the
+        // version choice; the game waits meanwhile (choiceOpen: the first movie waits, punisher_overrides.cpp).
+        // Tests: TEK_GPU_PICK_AT=<s>:amd|nvidia|intel|keep picks and continues that many seconds in; TEK_GPU_SHOT=
+        // <file.png> a picture 1.5 s after it shows (TEK_GPU_SHOT_PICKED=<file.png> one with a card picked).
+        struct GpuPreset
+        {
+            std::string tested, summary;
+            std::vector<ps2_host_settings::Change> values;
+        };
+        GpuPreset g_gpuPresets[3];                        // AMD, NVIDIA, Intel
+        int g_gpuPicked = -1, g_gpuFound = -1;            // 0 AMD, 1 NVIDIA, 2 Intel
+        double g_gpuShownAt = -1.0, g_gpuPickedAt = -1.0;
+        bool g_gpuShot = false, g_gpuPickedShot = false;
+        const char *const kGpuKeys[3] = {"amd", "nvidia", "intel"};
+        const char *const kGpuNames[3] = {"AMD", "NVIDIA", "Intel"};
+
+        void loadGpuChoice()
+        {
+            const char *file = env("TEK_GPU_ASK");
+            if (g_appMode || !file)
+                return;
+            std::ifstream in(std::filesystem::u8path(file), std::ios::binary);
+            if (!in)
+            {
+                std::fprintf(stderr, "[menu] graphics card choice: can't read %s, not shown\n", file);
+                if (!versionNeeded())
+                    tek_live::choiceOpen().store(false, std::memory_order_relaxed);
+                return;
+            }
+            auto trimmed = [](std::string t)
+            {
+                while (!t.empty() && (t.back() == '\r' || t.back() == ' ' || t.back() == '\t'))
+                    t.pop_back();
+                while (!t.empty() && (t.front() == ' ' || t.front() == '\t'))
+                    t.erase(t.begin());
+                return t;
+            };
+            int section = -1;
+            std::string line;
+            while (std::getline(in, line))
+            {
+                line = trimmed(line);
+                if (line.empty() || line[0] == '#')
+                    continue;
+                if (line[0] == '[')
+                {
+                    section = line == "[amd]" ? 0 : line == "[nvidia]" ? 1 : line == "[intel]" ? 2 : -1;
+                    continue;
+                }
+                if (section < 0)
+                    continue;
+                GpuPreset &p = g_gpuPresets[section];
+                if (line.rfind("tested =", 0) == 0)
+                    p.tested = trimmed(line.substr(8));
+                else if (line.rfind("summary =", 0) == 0)
+                    p.summary = trimmed(line.substr(9));
+                else
+                {
+                    const size_t dot = line.find('.'), eq = line.find('=');
+                    if (dot != std::string::npos && eq != std::string::npos && dot < eq)
+                        p.values.push_back({trimmed(line.substr(0, dot)), trimmed(line.substr(dot + 1, eq - dot - 1)),
+                                            trimmed(line.substr(eq + 1))});
+                }
+            }
+            const tek_pc::Gpu &gpu = tek_pc::mainGpu();
+            g_gpuFound = gpu.vendor == 0x1002 ? 0 : gpu.vendor == 0x10DE ? 1 : gpu.vendor == 0x8086 ? 2 : -1;
+            int cards = 0;
+            for (const GpuPreset &p : g_gpuPresets)
+                cards += p.values.empty() ? 0 : 1;
+            if (cards == 0)
+            {
+                std::fprintf(stderr, "[menu] graphics card choice: no presets in %s, not shown\n", file);
+                if (!versionNeeded())
+                    tek_live::choiceOpen().store(false, std::memory_order_relaxed);
+                return;
+            }
+            g_gpuPicked = g_gpuFound >= 0 && !g_gpuPresets[g_gpuFound].values.empty() ? g_gpuFound : -1;
+            g_gpuNeeded = true;
+            tek_live::choiceOpen().store(true, std::memory_order_relaxed);
+            std::fprintf(stderr, "[menu] graphics card choice shown (first start or a new card): this PC has %s (%s), %d cards to pick from\n",
+                         gpu.name.c_str(), g_gpuFound >= 0 ? kGpuNames[g_gpuFound] : "unknown", cards);
+        }
+
+        // pick: 0-2 a card's settings, -1 keep the settings as they are
+        void chooseGpu(int pick, const char *why)
+        {
+            std::string result;
+            if (pick >= 0 && pick < 3 && !g_gpuPresets[pick].values.empty())
+            {
+                saveValues(g_gpuPresets[pick].values);
+                result = std::string("the ") + kGpuKeys[pick] + " preset (player picked " + kGpuNames[pick] +
+                         (g_gpuPresets[pick].tested.empty() ? "; not played on that kind of card yet)" : "; tested)");
+                if (pick != g_gpuFound)
+                    result += std::string("; this PC has ") + (g_gpuFound >= 0 ? kGpuNames[g_gpuFound] : "an unknown card");
+            }
+            else
+                result = "settings kept as they are (player chose that)";
+            // remembered for the launcher, which asks again only when the graphics card changes
+            if (const char *remember = env("TEK_GPU_REMEMBER"))
+            {
+                const char *id = env("TEK_GPU_ID");
+                std::ofstream out(std::filesystem::u8path(remember), std::ios::binary | std::ios::trunc);
+                out << (id ? id : "0000:0000") << "\r\n" << tek_pc::mainGpu().name << "\r\n" << result << "\r\n";
+            }
+            g_gpuNeeded = false;
+            if (!versionNeeded())
+            {
+                tek_live::choiceOpen().store(false, std::memory_order_relaxed);
+                host_input::setMenuOpen(false);
+            }
+            std::fprintf(stderr, "[menu] graphics card choice: %s (%s); the settings take effect at the next start\n",
+                         result.c_str(), why);
+        }
+
+        void drawGpuChoice()
+        {
+            const ImGuiIO &io = ImGui::GetIO();
+            const float s = uiScale();
+            if (g_gpuShownAt < 0.0)
+                g_gpuShownAt = GetTime();
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(8, 8, 10, 245));
+            // the window fits its content (a line more when the driver warning shows)
+            const float tall = 640.0f + (tek_pc::driverWarning().empty() ? 0.0f : 34.0f);
+            const ImVec2 size(std::min(io.DisplaySize.x * 0.92f, 1180.0f * s), std::min(io.DisplaySize.y * 0.92f, tall * s));
+            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+            if (ImGui::Begin("TeKComps graphics card", nullptr, flags))
+            {
+                loadLogos();
+                if (g_logoTile.id != 0)
+                {
+                    const int px = static_cast<int>(56.0f * s);
+                    rlImGuiImageSize(&g_logoTile, px, px);
+                    ImGui::SameLine(0.0f, 14.0f * s);
+                }
+                ImGui::BeginGroup();
+                ImGui::PushFont(g_semibold, 30.0f * s);
+                ImGui::TextUnformatted("Your graphics card");
+                ImGui::PopFont();
+                ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+                ImGui::PushFont(nullptr, 15.0f * s);
+                ImGui::TextUnformatted("TEKCOMPS: THE PUNISHER");
+                ImGui::PopFont();
+                ImGui::PopStyleColor();
+                ImGui::EndGroup();
+                ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+                // the next-start notice (TeK: "tell the user that")
+                {
+                    const ImVec2 p = ImGui::GetCursorScreenPos();
+                    const float w = ImGui::GetContentRegionAvail().x;
+                    const float h = 76.0f * s;
+                    ImDrawList *dl = ImGui::GetWindowDrawList();
+                    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(rgb(0x14, 0x24, 0x3D)), 12.0f * s);
+                    dl->AddRectFilled(p, ImVec2(p.x + 5.0f * s, p.y + h), ImGui::GetColorU32(kAccent), 3.0f * s);
+                    dl->AddText(g_semibold, 19.0f * s, ImVec2(p.x + 20.0f * s, p.y + 12.0f * s), ImGui::GetColorU32(kAccent),
+                                "TAKES EFFECT AT THE NEXT START");
+                    dl->AddText(g_regular, 18.0f * s, ImVec2(p.x + 20.0f * s, p.y + 40.0f * s), ImGui::GetColorU32(kText),
+                                "These graphics settings are used from the next time you start the game. This start uses "
+                                "the settings you have now.",
+                                nullptr, w - 40.0f * s);
+                    ImGui::Dummy(ImVec2(w, h));
+                }
+                ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+                {
+                    const tek_pc::Gpu &gpu = tek_pc::mainGpu();
+                    std::string found = "Found on this PC: " + (gpu.name.empty() ? std::string("an unknown graphics card") : gpu.name) +
+                                        (gpu.driver.empty() ? "" : " (driver " + gpu.driver + ")") +
+                                        ". Pick your graphics card and the game is set up with the settings that work best "
+                                        "on that kind of card. You can change every setting any time in F1 > Graphics.";
+                    ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextUnformatted(found.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::PopStyleColor();
+                    // a driver with known picture problems (tek_pc::driverWarning: NVIDIA 621.01 - 621.11)
+                    if (const std::string warn = tek_pc::driverWarning(); !warn.empty())
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextUnformatted(("Your " + warn + ".").c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::PopStyleColor();
+                    }
+                }
+                ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+
+                int cards = 0;
+                for (const GpuPreset &p : g_gpuPresets)
+                    cards += p.values.empty() ? 0 : 1;
+                const float gap = 20.0f * s;
+                const float cardW = (ImGui::GetContentRegionAvail().x - gap * (cards - 1)) / std::max(1, cards);
+                const float cardH = 280.0f * s;
+                bool first = true;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const GpuPreset &p = g_gpuPresets[i];
+                    if (p.values.empty())
+                        continue;
+                    if (!first)
+                        ImGui::SameLine(0.0f, gap);
+                    first = false;
+                    std::string tag = p.tested.empty() ? "SAFEST SETTINGS" : "TESTED";
+                    if (i == g_gpuFound)
+                        tag = "THIS PC  \xC2\xB7  " + tag;
+                    const std::string text = p.summary + (p.tested.empty() ? std::string("\n\nNot played on a real ") + kGpuNames[i] +
+                                                                                 " card yet: the safest settings for it."
+                                                                           : "\n\nTested on " + p.tested + ".");
+                    const std::string id = std::string("##gpu") + kGpuKeys[i];
+                    if (versionCard(id.c_str(), kGpuNames[i], tag.c_str(), text.c_str(), g_gpuPicked == i, cardW, cardH))
+                    {
+                        g_gpuPicked = i;
+                        g_gpuPickedAt = GetTime();
+                    }
+                }
+                ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+                // Keep my settings (left), Use <card> settings (right)
+                ImGui::PushFont(g_semibold, 19.0f * s);
+                const bool keep = ImGui::Button("Keep my settings", ImVec2(240.0f * s, 50.0f * s));
+                ImGui::PopFont();
+                const float bw = 300.0f * s;
+                ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - bw);
+                ImGui::BeginDisabled(g_gpuPicked < 0);
+                ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(kAccent.x * 1.12f, kAccent.y * 1.12f, kAccent.z * 1.12f, 1.0f));
+                ImGui::PushFont(g_semibold, 21.0f * s);
+                const std::string use = g_gpuPicked >= 0 ? std::string("Use the ") + kGpuNames[g_gpuPicked] + " settings" : "Pick one";
+                const bool go = ImGui::Button(use.c_str(), ImVec2(bw, 50.0f * s));
+                ImGui::PopFont();
+                ImGui::PopStyleColor(2);
+                ImGui::EndDisabled();
+                if (go && g_gpuPicked >= 0)
+                    chooseGpu(g_gpuPicked, "Use");
+                else if (keep)
+                    chooseGpu(-1, "Keep my settings");
             }
             ImGui::End();
         }
@@ -1677,6 +1950,7 @@ namespace tek_settings_menu
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
         loadFonts();
         readStartValues();
+        loadGpuChoice(); // v1.0.6: the graphics card screen, when the launcher asks for it
         if (const char *tab = env("TEK_MENU_TAB"))
             for (int p = 0; p < PageCount; ++p)
                 if (std::strcmp(tab, kPageNames[p]) == 0)
@@ -1702,16 +1976,39 @@ namespace tek_settings_menu
             open(false, "TEK_MENU_CLOSE_AT");
         }
 
-        // the first start's version choice: shown (and the game held) until the player picks one
+        // the first start's screens: the graphics card (when the launcher asks), then the version; shown (and the game
+        // held) until the player picks
         if (choiceNeeded())
         {
-            if (!tek_live::choiceOpen().load(std::memory_order_relaxed))
+            static int shownScreen = 0; // 1 the graphics card, 2 the version: each said once
+            const int screen = g_gpuNeeded ? 1 : 2;
+            if (shownScreen != screen)
             {
+                shownScreen = screen;
                 tek_live::choiceOpen().store(true, std::memory_order_relaxed);
                 host_input::setMenuOpen(true);
-                std::fprintf(stderr, "[menu] version choice shown (first start): the game waits\n");
+                std::fprintf(stderr, "[menu] %s shown: the game waits\n", g_gpuNeeded ? "graphics card choice" : "version choice (first start)");
             }
-            if (const char *pick = env("TEK_CHOICE_PICK_AT"))
+            if (g_gpuNeeded)
+            {
+                if (const char *pick = env("TEK_GPU_PICK_AT"))
+                {
+                    const double at = std::atof(pick);
+                    const char *colon = std::strchr(pick, ':');
+                    int card = -1;
+                    for (int i = 0; colon && i < 3; ++i)
+                        if (std::strcmp(colon + 1, kGpuKeys[i]) == 0 && !g_gpuPresets[i].values.empty())
+                            card = i;
+                    if (card >= 0 && g_gpuPickedAt < 0.0 && now - g_firstFrame >= at - 1.5)
+                    {
+                        g_gpuPicked = card; // shown picked for a moment (the picture with a card picked)
+                        g_gpuPickedAt = now;
+                    }
+                    if (now - g_firstFrame >= at)
+                        chooseGpu(card, "TEK_GPU_PICK_AT");
+                }
+            }
+            else if (const char *pick = env("TEK_CHOICE_PICK_AT"))
             {
                 const double at = std::atof(pick);
                 const char *colon = std::strchr(pick, ':');
@@ -1761,7 +2058,10 @@ namespace tek_settings_menu
         ImGui::PushFont(g_regular, 20.0f * s);
         if (choice)
         {
-            drawChoice();
+            if (g_gpuNeeded)
+                drawGpuChoice();
+            else
+                drawChoice();
             ImGui::PopFont();
             style = saved;
             return;
@@ -1940,8 +2240,34 @@ namespace tek_settings_menu
     // a second apart (the * becomes the page's name)
     const char *shotPath()
     {
+        // the movie skip hint's test picture (TEK_SKIP_SHOT=<file.png>: 1 s after it starts to show)
+        if (const char *skipShot = env("TEK_SKIP_SHOT"); skipShot && g_ready && g_skipAge >= 1.0 && g_skipAge < 4.0)
+        {
+            static bool taken = false;
+            if (!taken)
+            {
+                taken = true;
+                return skipShot;
+            }
+        }
+        // the graphics card screen's test pictures (TEK_GPU_SHOT, TEK_GPU_SHOT_PICKED)
+        if (g_ready && g_gpuNeeded && g_gpuShownAt >= 0.0)
+        {
+            const char *first = env("TEK_GPU_SHOT");
+            if (first && !g_gpuShot && GetTime() - g_gpuShownAt >= 1.5)
+            {
+                g_gpuShot = true;
+                return first;
+            }
+            const char *picked = env("TEK_GPU_SHOT_PICKED");
+            if (picked && !g_gpuPickedShot && g_gpuPickedAt >= 0.0 && GetTime() - g_gpuPickedAt >= 0.5)
+            {
+                g_gpuPickedShot = true;
+                return picked;
+            }
+        }
         // the version choice's test pictures (TEK_CHOICE_SHOT, TEK_CHOICE_SHOT_PICKED)
-        if (g_ready && choiceNeeded() && g_choiceShownAt >= 0.0)
+        if (g_ready && versionNeeded() && !g_gpuNeeded && g_choiceShownAt >= 0.0)
         {
             const char *first = env("TEK_CHOICE_SHOT");
             if (first && !g_choiceShot && GetTime() - g_choiceShownAt >= 1.5 && g_choicePicked == 0)
@@ -1981,13 +2307,73 @@ namespace tek_settings_menu
     {
         int g_toastIndex = -1;
         double g_toastAge = 0.0;
+        // v1.0.6 (TeK, Dec 10: "make the intro skippable but make sure it plays ... make it nicer"): while a game movie
+        // plays and can be skipped (the intro after 3 s, others after 1 s: Pad.cpp), a small "Enter  Skip" pill fades
+        // in at the bottom right, stays 4 s and fades out (pressing still skips after that). Seconds since it may
+        // show; < 0 = no movie or not yet.
+        bool g_skipSaid = false;
+
+        void drawSkipHint()
+        {
+            if (g_skipAge < 0.0)
+                return;
+            constexpr double kIn = 0.4, kStay = 4.0, kOut = 0.6;
+            const double t = g_skipAge;
+            if (t > kIn + kStay + kOut)
+                return;
+            const float alpha = static_cast<float>(std::clamp(t < kIn ? t / kIn : t > kIn + kStay ? 1.0 - (t - kIn - kStay) / kOut : 1.0, 0.0, 1.0));
+            const ImGuiIO &io = ImGui::GetIO();
+            const float s = uiScale();
+            const bool pad = IsGamepadAvailable(0);
+            const char *key = pad ? "A" : "Enter";
+            const char *label = "Skip";
+            const float keySize = 17.0f * s, labelSize = 18.0f * s;
+            const ImVec2 keyText = g_semibold->CalcTextSizeA(keySize, FLT_MAX, 0.0f, key);
+            const ImVec2 labelText = g_regular->CalcTextSizeA(labelSize, FLT_MAX, 0.0f, label);
+            const float padX = 14.0f * s, gap = 10.0f * s, h = 44.0f * s;
+            const float capW = std::max(keyText.x + 18.0f * s, 30.0f * s), capH = 28.0f * s;
+            const float w = padX + capW + gap + labelText.x + padX;
+            const float margin = 28.0f * s;
+            const float rise = (1.0f - alpha) * 8.0f * s; // floats up a little as it fades in
+            const float x = io.DisplaySize.x - margin - w, y = io.DisplaySize.y - margin - h + rise;
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), col(rgb(0x10, 0x11, 0x14, 0.72f), alpha), h * 0.5f);
+            dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), col(rgb(0xFF, 0xFF, 0xFF, 0.14f), alpha), h * 0.5f, 0, 1.0f * s);
+            // the key cap (round for the controller's A)
+            const float cx = x + padX, cy = y + (h - capH) * 0.5f;
+            if (pad)
+            {
+                const ImVec2 c(cx + capW * 0.5f, y + h * 0.5f);
+                dl->AddCircleFilled(c, capH * 0.5f, col(rgb(0x3C, 0xB3, 0x71), alpha));
+            }
+            else
+            {
+                dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + capW, cy + capH), col(rgb(0xF2, 0xF4, 0xFA, 0.92f), alpha), 6.0f * s);
+                dl->AddRectFilled(ImVec2(cx, cy + capH - 3.0f * s), ImVec2(cx + capW, cy + capH), col(rgb(0x9A, 0x9C, 0xA6, 0.9f), alpha), 6.0f * s,
+                                  ImDrawFlags_RoundCornersBottom);
+            }
+            dl->AddText(g_semibold, keySize, ImVec2(cx + (capW - keyText.x) * 0.5f, cy + (capH - keyText.y) * 0.5f - 1.0f * s),
+                        col(pad ? kText : rgb(0x14, 0x15, 0x19), alpha), key);
+            dl->AddText(g_regular, labelSize, ImVec2(cx + capW + gap, y + (h - labelText.y) * 0.5f), col(kText, alpha), label);
+        }
     }
 
     bool toastWanted()
     {
         if (!g_ready || g_appMode)
             return false;
-        if (!tek_achievements::toastNow(g_toastIndex, g_toastAge))
+        double movieIn = 0.0;
+        bool intro = false;
+        g_skipAge = tek_movies::gameMoviePlaying(movieIn, intro) ? movieIn - (intro ? 3.0 : 1.0) : -1.0;
+        if (g_skipAge >= 0.0 && !g_skipSaid)
+        {
+            g_skipSaid = true;
+            std::fprintf(stderr, "[movies] skip hint shown (%s, %.1f s in)\n", intro ? "the intro" : "a game movie", movieIn);
+        }
+        const bool toast = tek_achievements::toastNow(g_toastIndex, g_toastAge);
+        if (!toast)
+            g_toastIndex = -1;
+        if (!toast && (g_skipAge < 0.0 || g_skipAge > 5.0))
             return false;
         // direct present: PCSX2's picture covers raylib's drawing (the window title says it instead, ps2_runtime.cpp)
         return !tek_direct::active();
@@ -1995,7 +2381,10 @@ namespace tek_settings_menu
 
     void drawToast()
     {
-        if (!g_ready || g_toastIndex < 0)
+        if (!g_ready)
+            return;
+        drawSkipHint();
+        if (g_toastIndex < 0)
             return;
         const std::vector<tek_achievements::Entry> all = tek_achievements::list();
         if (g_toastIndex >= static_cast<int>(all.size()))

@@ -906,16 +906,20 @@ namespace ps2_stubs
             return;
         }
 
-        // TeK, Dec 9: the intro always plays to the end (no button skips it). Other game movies: a mouse click (R1)
-        // or a press left over from before doesn't skip them, only Start and the face buttons do, after their first
-        // second. Here, after every source (keyboard, mouse, controller, test scripts), so all of them go through it.
+        // TeK, Dec 9: the intro always plays (v1.0.6: skippable after its first 3 seconds). Game movies: a mouse click
+        // (R1) or a press left over from before doesn't skip them, only Start and the face buttons do, after their first
+        // second (the intro: 3). Here, after every source (keyboard, mouse, controller, test scripts), so all of them go through it.
         double secondsIn = 0.0;
         bool noSkip = false;
         if (tek_movies::gameMoviePlaying(secondsIn, noSkip))
         {
             const uint16_t skips = 0x0008u | 0x4000u | 0x2000u | 0x8000u | 0x1000u; // Start, Cross, Circle, Square, Triangle
             const uint16_t before = static_cast<uint16_t>(data[2] | (data[3] << 8));
-            const uint16_t held = (noSkip || secondsIn < 1.0) ? 0xFFFFu : static_cast<uint16_t>(~skips);
+            // v1.0.6 (TeK, Dec 10: "make the intro skippable but make sure it plays"): the intro too, after its first 3
+            // seconds (so it always starts and a press left over from the menus can't end it); on screen "Skip" fades
+            // in then (tek_settings_menu.cpp drawSkipHint). noSkip = the intro here.
+            const double minSeconds = noSkip ? 3.0 : 1.0;
+            const uint16_t held = secondsIn < minSeconds ? 0xFFFFu : static_cast<uint16_t>(~skips);
             const uint16_t btns = static_cast<uint16_t>(before | held); // 1 = up
             static int s_said = 0;
             if (before != btns && s_said < 5)

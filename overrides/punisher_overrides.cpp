@@ -55,7 +55,7 @@ void tek_sceSifUnloadModule(uint8_t *, R5900Context *ctx, PS2Runtime *)
 // a JAL (dispatchGuestBranch) it doesn't matter: an unchanged pc counts as "returned". But when the EE scheduler's
 // checkpoint fires AT the call, the call is made later by the scheduler loop itself, and a handler that leaves pc on
 // its own address is run again, and again, forever: seen once in ~150 runs as sceCdSearchFile("\DATA\EXTRAS\INTERF\
-// WIRELESS.VPP") repeated 164,000 times at boot (game thread 100%, never reached the title; claude-work\dec7\gfx-lock30).
+// WIRELESS.VPP") repeated 164,000 times at boot (game thread 100%, never reached the title; Dec 7 test runs).
 // bindAddressHandler() puts the raw stub in the table, so the two bound here go through these wrappers instead.
 void tek_cdSearchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
@@ -76,7 +76,7 @@ void tek_sifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 // called, and each thread has its own copy: a thread that reads it after another thread stored a newer one sees an
 // "older" Count, counts a wrap that never happened, and Bink's clock jumps 14.5 s ahead. Bink then shows every
 // picture as fast as it can to catch up: the intro (840 pictures, 28.0 s) ran at double speed from second 8 and ended
-// at 18 s, in 2 of 11 runs (claude-work\dec7\mv-60, sync-60). Native now: the EE's 64-bit cycle count / 294,912
+// at 18 s, in 2 of 11 runs (Dec 7 test runs). Native now: the EE's 64-bit cycle count / 294,912
 // (294.912 MHz), which never goes back and needs no wrap guess; the game's two words are kept in step.
 // TEK_RADTIMER_FIX=0: the game's own, with a [radtimer] line each time its clock jumps against the EE's (the A/B).
 namespace
@@ -719,7 +719,17 @@ void tek_playMovie(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     const int call = ++g_tekMovieCalls;
     // the TeK splash (ps2_splash.h): the game's first movie waits until it is over, so it's never covered
     if (call == 1)
+    {
         ps2_splash::waitUntilDone();
+        // v1.0.6: and until the first-start screens are closed (the graphics card choice shows even when the version
+        // was chosen before, and the game doesn't wait for it elsewhere): the intro is never played behind them
+        if (tek_live::choiceOpen().load(std::memory_order_relaxed))
+        {
+            std::fprintf(stderr, "[movies] %s waits for the first-start screen\n", name.c_str());
+            while (tek_live::choiceOpen().load(std::memory_order_relaxed))
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
     // TeKComps: [movies] log, the credits achievement, and skip_intro (the first INTRO.BIK / PINTRO.BIK returns at
     // once with the value a played movie returns, TEK_SKIP_RESULT to try others)
     if (tek_intro::onMovie(name.c_str()))

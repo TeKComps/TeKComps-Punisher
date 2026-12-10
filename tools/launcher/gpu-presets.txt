@@ -1,0 +1,42 @@
+# TeKComps Punisher: graphics card presets (v1.0.6, Dec 10, 2026).
+# At the first start (and when the graphics card changes) the game shows its "Your graphics card" screen with one
+# card per section below (the card found on the PC is picked) and "Keep my settings". "tested" names the cards a preset
+# was played on; empty "tested" = the card says it wasn't played on that kind of card yet (the safest settings for it).
+# "section.key = value" lines go into the player's settings.toml (used from the next start: the screen says so)
+# once; everything can be changed later in the game (F1). Sections: [amd] (PCI vendor 1002), [nvidia] (10DE),
+# [intel] (8086). AMD FSR 4 / frame generation / Anti-Lag 2 and the shader seed follow the REAL card either way.
+
+[amd]
+tested = AMD Radeon RX 9070 XT (TeK's PC, Dec 9-10, 2026: every F1 setting, 3x to 8x, Copy and Direct)
+summary = Direct3D 11, Copy picture path, 3x internal resolution, HD textures on
+graphics.backend = "d3d11"
+graphics.present = "copy"
+graphics.internal_resolution = 3
+graphics.hd_textures = true
+graphics.hd_level_textures = true
+
+[nvidia]
+# Not played on a real NVIDIA card yet: the safest settings (the standard path, nothing AMD-only). After the NVIDIA
+# test on TeK's second PC (hub note "Punisher - NVIDIA test plan for TeK's other PC"), put the card + driver + date
+# in "tested" and the settings that played without glitches below.
+tested =
+summary = Direct3D 11, Copy picture path, 3x internal resolution, HD textures on, no AMD-only extras
+graphics.backend = "d3d11"
+graphics.present = "copy"
+graphics.internal_resolution = 3
+graphics.hd_textures = true
+graphics.hd_level_textures = true
+graphics.output = "normal"
+graphics.frame_generation = false
+
+[intel]
+# Not played on an Intel card yet: like NVIDIA, at 2x (Intel laptop graphics share the PC's memory).
+tested =
+summary = Direct3D 11, Copy picture path, 2x internal resolution, HD textures on, no AMD-only extras
+graphics.backend = "d3d11"
+graphics.present = "copy"
+graphics.internal_resolution = 2
+graphics.hd_textures = true
+graphics.hd_level_textures = true
+graphics.output = "normal"
+graphics.frame_generation = false
