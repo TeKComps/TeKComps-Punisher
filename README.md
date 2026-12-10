@@ -14,19 +14,28 @@ emulator wrapper.
 
 [How to play](#how-to-play) · [How it works](#how-it-works) · [PS2 vs TeKComps](#ps2-vs-tekcomps) ·
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
-[Known issues](#known-issues) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
+[Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
+
+> **v1.0.5 is a huge update: everyone should be on it.** Your game now gets the same HD look as the developer's:
+> PC key pictures instead of PlayStation buttons, HD fonts, HD level textures and the HD intro, all made from your
+> own disc. Plus ready-made shaders (no compiling while you play), Esc no longer quits, the intro always plays, the
+> save questions start on YES, and much less lag at high resolutions. Every setting and four fresh installs were
+> tested before release ([what was tested](../../releases/tag/v1.0.5)). Your saves and settings stay when you update.
 
 ## How to play
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.4-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.5-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
 4. It asks before downloading the Zig compiler (about 100 MB, MIT license, from pypi.org; removed after the build),
-   then builds the game from your copy, once (10 to 20 minutes on a 16-thread CPU). After that it starts straight
-   into the game.
+   then builds the game from your copy, once (10 to 20 minutes on a 16-thread CPU).
+5. It asks whether to make the **HD look** too (recommended): HD textures for the levels and the HD intro, made from
+   your disc on your graphics card (downloads Real-ESRGAN 45 MB + texconv 1 MB from github.com; adds about 6 minutes on
+   a fast graphics card, longer on slower ones, once). The PC key pictures and HD fonts are made either way. After that it starts straight into the game.
+   Hold **Shift** while starting it to build again (or to add the HD look later).
 
 Or use **[RecompLauncher](https://recomplauncher.com)**: drop in your disc image and press Play.
 
@@ -63,7 +72,7 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.4 |
+| | PlayStation 2 | TeKComps Punisher v1.0.5 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -129,9 +138,9 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Performance | Game clock | 120 Hz is a test: gameplay can't hold it yet | 60 Hz |
 | Graphics | Graphics API | PCSX2's renderer on Direct3D 11 or Vulkan (they look and run the same here) | Direct3D 11 |
 | Graphics | Picture path | Copy (through the CPU, tested longest) or Direct (PCSX2 shows the picture itself, less lag) | Copy |
-| Graphics | Internal resolution | 2x to 8x the PS2's 640 x 448 | 3x (1920 x 1344) |
-| Graphics | HD textures | Sharp fonts and HUD from an HD pack (not included yet) | On (does nothing without the pack) |
-| Graphics | HD level textures | Sharper walls, signs and floors from an HD pack (not included yet) | On (does nothing without the pack) |
+| Graphics | Internal resolution | 2x to 8x the PS2's 640 x 448 (for 6x and 8x set Picture path to Direct) | 3x (1920 x 1344) |
+| Graphics | HD textures | Sharp HD fonts and HUD (made from your disc at setup); Off = the game's own look, with the PC key pictures kept | On |
+| Graphics | HD level textures | Sharper walls, signs and floors (made from your disc at setup with the HD option); Off = HD fonts and HUD only | On |
 | Graphics | Low latency | At most one frame waits for the screen, so the game answers sooner | On |
 | Graphics | Picture output | Vulkan: TeKComps' own output, needed for FSR 4 and frame generation | Normal |
 | Graphics | FSR 4 upscaling | AMD's AI upscaler (needs Picture output Vulkan, Picture path Copy) | Off |
@@ -189,13 +198,19 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   cutscene sound on RTX 3060/5070; the freeze at the first interrogation was found and fixed in v1.0.4, on every
   graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
   have a problem, please report it (see Reporting a bug).
+- **A short hitch at the start of the first mission:** while Frank walks down the street and the truck drives by (a
+  cutscene, before you have control), the picture drops to about 42-55 fps for a couple of seconds: three pauses of
+  about a quarter of a second while the game loads the rest of the level. Gameplay after it is a steady 60. It's in
+  every version so far and isn't caused by the HD textures; a fix is planned.
 - During an interrogation, the tip box and the method wheel show controller stick pictures (the tip text itself says
   the keys: W and S to interrogate, W A S D to pick a method). Key pictures are planned.
-- **Lag at 6x Internal Resolution and above** with Picture Path: Copy (4x was fixed in v1.0.4: about 24 ms at 1440p;
-  3x: about 8 ms). Use 3x (the default; sharp at 1440p with FSR) or 4x, or set **Picture Path** to **Direct**
-  (F1 > Graphics, or the game's page in RecompLauncher; restart the game).
-- The game's own YES/NO questions (like "create save data?") start on **NO**: move to YES before pressing the button
-  (making the save questions start on YES is planned for v1.0.5).
+- **New in v1.0.5:** your PC gets the same HD look as the developer's: PC key pictures instead of PlayStation buttons,
+  HD fonts, HD level textures (about 3,720 of them) and the HD intro, all made from your own disc during setup.
+  **Esc** no longer closes the game (it's Back). **The intro always plays** to the end (before, a load hiccup could
+  cut it off after a second, and a mouse click skipped it). The save questions ("create save data?" and the others)
+  start on **YES**. Much less lag at **4x** (Copy): about 9 ms in gameplay on 1440p, a steady 60. For **6x and 8x**
+  use Picture path **Direct** (a steady 60; Copy shows about 55 and 38 a second there). The graphics shaders come
+  ready-made, so a new install doesn't compile them while you play. With HD textures off you keep the PC key pictures.
 - **Fixed in v1.0.4:**
   - **The game froze during an interrogation** (the picture stopped a few seconds in, the sound went on, only Alt+F4
     helped; reported on an RTX 3060, and it happened on every graphics card). The number on the interrogation meter
@@ -229,12 +244,12 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
     save file that can't be opened is named there.
   - RecompLauncher's settings page: **Controller Vibration** and **Picture Path** added (16 settings).
 - 32:9 is not planned.
-- HD texture packs are planned for a later version.
 - **Fixed in v1.0.1:** v1.0.0 started a new install with "Keyboard plays as: Nobody", so the keyboard and mouse did
   nothing until it was changed in F1 > Controls. v1.0.1 starts with Player 1. Updating from v1.0.0 keeps your own
   settings file: if your keyboard still does nothing, set **Keyboard plays as** to **Player 1** in F1 > Controls.
-- HD textures, an HD HUD/fonts and HD movies are not included yet. Their switches show On, but they have
-  nothing to load, so they change nothing.
+- The last ~900 of the developer's HD pictures can't come from the disc (they only exist in video memory while the
+  game runs): the game saves each one the first time it shows and makes it HD after you close the game, so they show
+  the game's own texture the first time and are HD from the next start.
 - FSR 4 and frame generation were tested only on an AMD Radeon RX 9070 XT; other GPUs are untested.
 - Tested on one PC (Windows 11, 16 threads). Please report what happens on yours.
 - Not tested yet inside RecompLauncher itself (its Easy Setup and "prepare" steps). If something goes wrong
@@ -247,6 +262,15 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 - Only the USA disc (SLUS-20864) works.
 
 ## Reporting a bug
+
+**Check these first: most reports so far were one of them, and none is a bug.**
+- **Setup stopped with a message:** read it, it says what's wrong and what to do. "Its game program is different"
+  means your disc image is **patched or damaged**: make it again from your own disc, unpatched (a clean USA image is
+  1,990,492,160 bytes, CRC32 778C9170). Don't patch it for uncensored or widescreen: both are built in (F1 >
+  Gameplay > Version: Original; widescreen is on by default).
+- **Wrong disc:** only the USA release works (SLUS-20864).
+- **"Stuck on the loading screen":** the first start can take up to a minute before the intro plays. Wait for it.
+- **An old version:** update to the newest release first.
 
 - **After a crash** (v1.0.4 and newer, started with `TeKComps Punisher.exe`): answer **Yes** to "Report it on GitHub?".
   The bug report form opens with your version, Windows, CPU and graphics card filled in, and your logs folder opens
@@ -300,7 +324,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.4 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.5 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

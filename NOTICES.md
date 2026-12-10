@@ -17,6 +17,7 @@ Built on
 |---|---|---|
 | PS2Recomp (ran-j and contributors) | the recompiler and the runtime around the game code | GPL-3.0 |
 | PCSX2 2.8.2 (`fd9d310c`), as the "rrv pcsx2 gs bridge" DLL | draws the game's graphics (PCSX2's GS renderer) | GPL-3.0+ |
+| PCSX2's shaders, compiled (`pcsx2-gs-bridge\shader-seed\`: DirectX and Vulkan shader caches made by the same DLL) | no shader compiling on the first start | GPL-3.0+ (PCSX2 code) |
 | kzvu (Killzone Recomp's PCSX2 microVU library) | runs the PS2's VU1 vector unit | GPL-3.0+ (PCSX2 code) |
 | raylib (Ramon Santamaria) and GLFW | window, input, sound output | zlib |
 | Dear ImGui (Omar Cornut) | the F1 settings menu and the settings program | MIT |
@@ -32,7 +33,8 @@ Built on
 | AMD FidelityFX SDK 2.4 (FSR 4 upscaling, frame generation; `fsr\` DLLs and headers) | optional FSR 4 upscaling through the Vulkan output | AMD's SDK license (binary redistribution allowed with its conditions; `third_party/fsr-sdk-2.4.0/LICENSE-FSR-SDK.md`) |
 | AMD Anti-Lag 2 SDK | lower input lag, only with frame generation | MIT (`third_party/fsr-sdk-2.4.0/LICENSE-AntiLag2-SDK.txt`) |
 | FFmpeg (the FFmpeg developers), `ffmpeg\ffmpeg.exe` + `ffprobe.exe`, build N-129547-gf9808ae2ce (LGPL build, no GPL parts) | decodes the HD movies in `movies\`; a separate program run through a pipe, not linked into the game | LGPL-3.0 (`ffmpeg\LICENSE-FFmpeg-LGPL.txt`); source: https://ffmpeg.org, commit f9808ae2ce |
-| Real-ESRGAN (Xintao Wang et al.) | a tool only (not shipped): made the HD textures in `textures-hd` / `textures-hud` and the HD intro movie | BSD-3-Clause |
+| Real-ESRGAN (Xintao Wang et al.) | not shipped: setup downloads it (pinned, SHA-256 checked) only with the HD option, to make the HD level textures and the HD intro from the player's disc | BSD-3-Clause |
+| texconv (Microsoft DirectXTex) | not shipped: setup downloads it (pinned, SHA-256 checked) only with the HD option, to turn the HD level textures into BC7 | MIT |
 | PCSX2's bundled DLLs: SDL3, FreeType, libpng, libjpeg, libwebp, lz4, zstd, zlib, PlutoSVG/PlutoVG, rapidyaml (`ryml.dll`), shaderc | used by the bridge DLL | zlib, FreeType (FTL), libpng, IJG, BSD, BSD, BSD, zlib, MIT, MIT, Apache-2.0 |
 | libchdr (Romain Tisserand and contributors), `tools\installer\libchdr.dll`, commit 72db1971 | the setup reads a .chd disc image | BSD-3-Clause (zlib, LZMA, zstd parts: zlib / public domain / BSD) |
 | Python 3.15.2 embeddable package (Python Software Foundation), `tools\python\` | runs the first-start setup | PSF License (`tools\python\LICENSE.txt`) |

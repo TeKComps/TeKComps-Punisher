@@ -36,7 +36,7 @@ GENERATED_IN_GIT = ('reg.orig.cpp', 'overrides/vu1_compiled.cpp', 'overrides/pun
                     # TeK's own test harness and backup (wired to his folders and his real save; not needed to build
                     # the game): they stay in the private repo only
                     'tools/backup', 'tools/win-build/t7.ps1', 'tools/win-build/run-test.ps1',
-                    'tools/win-build/gfx-batch.ps1', 'tools/hd-textures/level-batch.ps1',
+                    'tools/win-build/gfx-batch.ps1', 'tools/win-build/f1-batch.ps1', 'tools/hd-textures/level-batch.ps1',
                     'tools/hd-textures/level-dump.ps1')
 
 
@@ -89,6 +89,9 @@ def main():
     if os.path.exists(S('tools', 'benchmark', 'BENCHMARK.bat')):
         copy(S('tools', 'benchmark', 'BENCHMARK.bat'), os.path.join(eng, 'BENCHMARK.bat'))
     shutil.copytree(S('licenses'), os.path.join(eng, 'licenses'))
+    # v1.0.5: PCSX2's compiled shaders from TeK's play (DXBC / SPIR-V, the same on every graphics card): no
+    # compiling stutter on the first start (gs_gpu_pcsx2bridge.cpp copies them into pcsx2-data\cache once)
+    shutil.copytree(S('assets', 'shader-seed'), os.path.join(eng, 'pcsx2-gs-bridge', 'shader-seed'))
     copy(S('NOTICES.md'), os.path.join(eng, 'LICENSES AND CREDITS.md'))
     bad = 0
     n = 0
@@ -136,8 +139,16 @@ def main():
                     ('tools/achievements/make-achievement-assets.ps1', 'achievements/make-achievement-assets.ps1'),
                     ('tools/textures/vppx.py', 'textures/vppx.py'),
                     ('tools/textures/peg2png.py', 'textures/peg2png.py'),
-                    ('tools/audio/vse2wav.py', 'audio/vse2wav.py')):
+                    ('tools/audio/vse2wav.py', 'audio/vse2wav.py'),
+                    # v1.0.5: the key pictures, HD fonts, HD level textures and HD intro, made from the player's disc
+                    ('tools/hd-textures/upscale-textures.ps1', 'hd-textures/upscale-textures.ps1'),
+                    ('tools/hd-textures/make-bc7-pack.ps1', 'hd-textures/make-bc7-pack.ps1')):
         copy(S(*rel.split('/')), os.path.join(sc, *to.split('/')))
+    for r, _d, fs in os.walk(S('tools', 'scripts', 'hd')):   # make-hd.ps1, make-fonts.ps1, disc-textures.py,
+        for f in fs:                                           # level-recipe.tsv, fonts\ (our pixels only)
+            if '__pycache__' not in r:
+                p = os.path.join(r, f)
+                copy(p, os.path.join(sc, 'hd', os.path.relpath(p, S('tools', 'scripts', 'hd'))))
 
     # file list
     files = sorted(os.path.relpath(os.path.join(r, f), root).replace('\\', '/')

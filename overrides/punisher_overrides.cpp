@@ -360,6 +360,59 @@ void tek_calloc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     ps2_stubs::calloc_r(rdram, ctx, runtime);
 }
 
+// The save questions start on YES (v1.0.5; TeK, Dec 9: a new player pressing the button at once got NO, "progress
+// cannot be saved"). The game's YES/NO box opens at 0x1D5A30: a0 title, a1 message (formatted), and its 7th argument
+// (t2) is the starting choice, kept at 0x1A5DBB8 (0 = YES, 1 = NO; measured Dec 9: only 0x1D5B74 opens it, 0x1D2238 /
+// 0x1D22C0 move it). Every caller passes 1. Only questions that save something get 0: each is named by the FNV-1a 64
+// of the end of its line after the last %s / %d (so the slot name doesn't matter; release rule 3: no game text here).
+// Overwrite, delete, "may be corrupt", format, quit and cancel questions keep NO.
+namespace
+{
+    struct TekYesFirst
+    {
+        uint32_t tailLen;
+        uint64_t tailHash;
+        const char *what;
+    };
+    constexpr TekYesFirst kTekYesFirst[] = {
+        {15u, 0x33665c18a93ee9ffull, "create save data"},
+        {34u, 0x532d13b65da3c15cull, "save your progress"},
+        {48u, 0x84a515e1b124526aull, "options changed: save them"},
+        {38u, 0x36444a445d899673ull, "use the new card for autosaves"},
+        {70u, 0x149c831807834ad4ull, "enable autosave"},
+    };
+    uint64_t tekFnv1a64(const uint8_t *p, size_t n)
+    {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (size_t i = 0; i < n; ++i)
+            h = (h ^ p[i]) * 0x100000001b3ull;
+        return h;
+    }
+}
+PS2Runtime::RecompiledFunction g_tekYesNoBox = nullptr;
+void tek_yesNoBox(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (GPR_U32(ctx, 10) == 1u) // starts on NO
+    {
+        if (const uint8_t *text = getMemPtr(rdram, GPR_U32(ctx, 5)))
+        {
+            size_t len = 0;
+            while (len < 0x100u && text[len] != 0)
+                ++len;
+            for (const TekYesFirst &q : kTekYesFirst)
+                if (len >= q.tailLen && tekFnv1a64(text + len - q.tailLen, q.tailLen) == q.tailHash)
+                {
+                    SET_GPR_U32(ctx, 10, 0u); // starts on YES
+                    static int s_said = 0;
+                    if (s_said++ < 20)
+                        std::cerr << "[yes-no] \"" << q.what << "\" starts on YES" << std::endl;
+                    break;
+                }
+        }
+    }
+    g_tekYesNoBox(rdram, ctx, runtime);
+}
+
 void tek_strtod(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
 {
     ctx->pc = getRegU32(ctx, 31); // return to the caller (see tekReturnFirst above: why every native handler does this)
@@ -1838,6 +1891,8 @@ namespace
         if ((g_tekLshift = runtime.lookupFunction(0x002332B0u)))
             runtime.replaceFunction(0x002332B0u, tek_lshift); // the interrogation freeze guard (tek_lshift)
         runtime.replaceFunction(0x0022EFC0u, tek_calloc); // the number code's memory (the interrogation freeze fix)
+        if ((g_tekYesNoBox = runtime.lookupFunction(0x001D5A30u)))
+            runtime.replaceFunction(0x001D5A30u, tek_yesNoBox); // save questions start on YES (tek_yesNoBox)
         g_tekListDraw = runtime.lookupFunction(0x00261590u);
         if (g_tekListDraw)
             runtime.replaceFunction(0x00261590u, tek_listDraw);

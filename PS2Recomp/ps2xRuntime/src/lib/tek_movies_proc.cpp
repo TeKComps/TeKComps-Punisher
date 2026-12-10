@@ -11,6 +11,8 @@
 #endif
 #include <windows.h>
 #include <cstring>
+#include <cstdio>
+#include <cwchar>
 #include <vector>
 
 namespace tek_movies_proc
@@ -90,6 +92,58 @@ namespace tek_movies_proc
         delete p;
     }
 }
+
+namespace tek_hd_later
+{
+    void afterExit()
+    {
+        const wchar_t *dump = _wgetenv(L"RRV_PCSX2_GS_TEXTURE_DUMP");
+        const wchar_t *texDir = _wgetenv(L"RRV_PCSX2_GS_TEXTURES_DIR");
+        if (!dump || dump[0] != L'1' || !texDir)
+            return;
+        // anything new saved this run? (0-byte files are the "already handled" marks hd-later.ps1 leaves)
+        std::wstring pattern = std::wstring(texDir) + L"\\SLUS-20864\\dumps\\*.png";
+        WIN32_FIND_DATAW fd{};
+        HANDLE f = FindFirstFileW(pattern.c_str(), &fd);
+        bool any = false;
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            do
+                any = fd.nFileSizeLow != 0 || fd.nFileSizeHigh != 0;
+            while (!any && FindNextFileW(f, &fd));
+            FindClose(f);
+        }
+        if (!any)
+            return;
+        wchar_t exe[MAX_PATH * 2] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+        if (n == 0 || n >= MAX_PATH * 2)
+            return;
+        std::wstring dir(exe);
+        dir.resize(dir.find_last_of(L"\\/") + 1);
+        const std::wstring cmdFile = dir + L"hd-later.cmd";
+        if (GetFileAttributesW(cmdFile.c_str()) == INVALID_FILE_ATTRIBUTES)
+            return;
+        std::wstring line = L"cmd.exe /d /c \"\"" + cmdFile + L"\"\"";
+        std::vector<wchar_t> buf(line.begin(), line.end());
+        buf.push_back(0);
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_NEW_PROCESS_GROUP;
+        BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, nullptr,
+                                 dir.c_str(), &si, &pi);
+        if (!ok) // a launcher's job may not allow leaving it: then the job decides
+            ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, flags, nullptr, dir.c_str(), &si, &pi);
+        if (ok)
+        {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        std::fprintf(stderr, "[hd-later] new textures saved this run: %s the HD step (hd-later.cmd)\n",
+                     ok ? "started" : "could not start");
+    }
+}
 #else
 namespace tek_movies_proc
 {
@@ -100,5 +154,9 @@ namespace tek_movies_proc
     bool readExact(Proc *, void *, unsigned long long) { return false; }
     std::string readAllText(Proc *) { return {}; }
     void stop(Proc *) {}
+}
+namespace tek_hd_later
+{
+    void afterExit() {}
 }
 #endif

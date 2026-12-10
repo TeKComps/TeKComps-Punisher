@@ -8,11 +8,12 @@ param(
     [string[]]$Skip = @(),                      # folders whose file names are already done (e.g. the replacements folder)
     [int]$MaxVariants = 40,
     [string]$Model = 'realesrgan-x4plus',
-    [string]$Work = "$env:TEMP\tek-upscale"
+    [string]$Work = "$env:TEMP\tek-upscale",
+    [string]$Exe = ''                           # realesrgan-ncnn-vulkan.exe (setup: the one it downloaded)
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$exe = Join-Path $PSScriptRoot '..\realesrgan\bin\realesrgan-ncnn-vulkan.exe'
+$exe = if ($Exe) { $Exe } else { Join-Path $PSScriptRoot '..\realesrgan\bin\realesrgan-ncnn-vulkan.exe' }
 if (!(Test-Path $exe)) { throw "Real-ESRGAN not found: $exe" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $done = @{}

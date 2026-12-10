@@ -435,6 +435,28 @@ static bool builtAlready()
     return fileExists(g_data + L"\\setup\\built.json") && fileExists(g_data + L"\\game\\" + kGameExe);
 }
 
+static std::string readSmallFile(const std::wstring &path)
+{
+    std::string s;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return s;
+    char b[4096];
+    DWORD r = 0;
+    if (ReadFile(f, b, sizeof(b), &r, nullptr)) s.assign(b, r);
+    CloseHandle(f);
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+
+// v1.0.5 (Dec 9): the built game is from another version (the zip was unpacked over an older one). Before, the old
+// game kept playing until the player knew to hold Shift; its fixes and new pictures are in the built game.
+static bool builtByOtherVersion()
+{
+    const std::string now = readSmallFile(g_install + L"\\VERSION.txt");
+    const std::string built = jsonField(readSmallFile(g_data + L"\\setup\\built.json"), "version");
+    return !now.empty() && !built.empty() && now != built;
+}
+
 static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::wstring> &extra)
 {
     if (game.empty())
@@ -481,6 +503,17 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
     if (MessageBoxW(nullptr, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES)
         return false;
     args.push_back(L"--allow-download");
+    // v1.0.5 (TeK, Dec 9): every player gets TeK's HD look: the HD level textures and the HD intro, made from their
+    // own disc on their graphics card (the key pictures and HD fonts are always made: seconds, no download).
+    if (std::find(args.begin(), args.end(), std::wstring(L"--hud")) == args.end() &&
+        MessageBoxW(nullptr,
+                    L"Also make the HD look? (Recommended)\n\nHD textures for every level and the HD intro movie, made "
+                    L"from your disc on your graphics card. It downloads Real-ESRGAN (45 MB) and texconv (1 MB) from "
+                    L"github.com, checked by their SHA-256, and adds about 6 minutes on a fast graphics card (longer on slower ones), only this once.\n\n"
+                    L"No: the game is built without them (the PC key pictures and HD fonts are made either way). "
+                    L"To add them later, hold Shift while starting TeKComps Punisher.",
+                    kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES)
+        args.push_back(L"--hud");
     std::wstring message;
     if (!runPrepareWindow(args, message))
     {
@@ -964,6 +997,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     }
 
     const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (builtAlready() && !shift && !rebuild && !prepareMode && builtByOtherVersion())
+    {
+        const int r = MessageBoxW(nullptr, L"TeKComps Punisher was updated. Build the game again from your disc image "
+                                           L"now? It's needed once for this version's fixes and new pictures (10 to 20 "
+                                           L"minutes). Your saves and settings stay.\n\n(Yes: build now. No: play the "
+                                           L"version built before.)", kTitle, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (r == IDNO) return play(gameArgs);
+        if (r != IDYES) return 0;
+        rebuild = true;
+    }
     if (builtAlready() && !shift && !rebuild)
         return play(gameArgs);
     if (builtAlready() && (shift || rebuild))

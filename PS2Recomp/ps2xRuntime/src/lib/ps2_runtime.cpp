@@ -1319,6 +1319,7 @@ bool PS2Runtime::initialize(const char *title)
             // made now: if either can't be, raylib's window is the game's as before (and the CPU renderer always)
             SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIDDEN | (tekWindowNoFocus() ? FLAG_WINDOW_UNFOCUSED : 0u));
             InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+            SetExitKey(KEY_NULL); // TeK, Dec 9: Esc closed the game at once (raylib's default); Esc = back (Circle) only
             if (tekWindowNoFocus())
                 tekNoFocusOnShow();
             raylibMade = true;
@@ -1352,6 +1353,7 @@ bool PS2Runtime::initialize(const char *title)
             SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIDDEN | (settings.vsync ? FLAG_VSYNC_HINT : 0u) |
                            (tekWindowNoFocus() ? FLAG_WINDOW_UNFOCUSED : 0u));
             InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+            SetExitKey(KEY_NULL); // TeK, Dec 9: Esc closed the game at once (raylib's default); Esc = back (Circle) only
             if (tekWindowNoFocus())
                 tekNoFocusOnShow(); // shown without taking the front
         }
@@ -3908,6 +3910,7 @@ void main()
 #endif
     UnloadTexture(frameTex);
     CloseWindow();
+    tek_hd_later::afterExit(); // v1.0.5: upscale the HD-list textures PCSX2 saved this run (for the next start)
 
     RUNTIME_LOG("[run] exiting loop");
 }

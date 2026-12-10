@@ -9,6 +9,15 @@ body:
         (issues with any of these are deleted). The game log and settings are enough.
 
         If the game crashed, TeKComps Punisher may have opened this form for you with your PC's details filled in.
+
+        ### Before you report: most problems so far were one of these
+        1. **Setup stopped with a message?** Read it: it says what's wrong and what to do. "Its game program is
+           different" means your disc image is **patched or damaged**. Make it again from your own disc, unpatched
+           (a clean USA image is 1,990,492,160 bytes, CRC32 778C9170). Don't patch it for uncensored or widescreen:
+           both are built in (Settings > Version: Original; widescreen is on by default).
+        2. **Wrong disc:** only the USA release works (SLUS-20864). European, Russian and other versions don't.
+        3. **"Stuck on the loading screen":** the first start takes up to a minute, then the intro plays. Wait for it.
+        4. **An old version:** update to the newest release first; many problems are already fixed there.
   - type: textarea
     id: what
     attributes:
@@ -29,7 +38,7 @@ body:
     id: version
     attributes:
       label: TeKComps Punisher version
-      placeholder: v1.0.4
+      placeholder: v1.0.5
     validations:
       required: true
   - type: input
@@ -69,4 +78,8 @@ body:
       label: Check
       options:
         - label: I did not attach any game files, disc images, the built game or BIOS files.
+          required: true
+        - label: I'm on the newest release, and my disc image is the USA release (SLUS-20864), made from my own disc and not patched.
+          required: true
+        - label: If setup or the game showed a message, I read it and tried what it says.
           required: true

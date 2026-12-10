@@ -172,6 +172,27 @@ namespace
             _putenv_s(name, value.c_str());
     }
 
+    // The largest screen's size in real pixels (EnumDisplaySettings does not depend on DPI awareness); 0x0 if unknown.
+    void largestScreen(uint32_t &w, uint32_t &h)
+    {
+        w = h = 0u;
+        DISPLAY_DEVICEA dev{};
+        dev.cb = sizeof(dev);
+        for (DWORD i = 0; EnumDisplayDevicesA(nullptr, i, &dev, 0); ++i, dev.cb = sizeof(dev))
+        {
+            if (!(dev.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+                continue;
+            DEVMODEA mode{};
+            mode.dmSize = sizeof(mode);
+            if (EnumDisplaySettingsA(dev.DeviceName, ENUM_CURRENT_SETTINGS, &mode) &&
+                static_cast<uint64_t>(mode.dmPelsWidth) * mode.dmPelsHeight > static_cast<uint64_t>(w) * h)
+            {
+                w = mode.dmPelsWidth;
+                h = mode.dmPelsHeight;
+            }
+        }
+    }
+
     // The console counts DW in video clocks and, in field mode, DH in lines of the whole frame; the runtime's sceGs
     // display stubs write the frame buffer's size. Same conversion as Shinobi's gs_pcsx2.cpp.
     uint64_t displayForCrtc(uint64_t display, uint64_t smode2)
@@ -419,6 +440,22 @@ namespace
             scale = static_cast<uint32_t>(tek_vkout::fsrRenderScale(static_cast<int>(scale)));
             m_scale = std::clamp<uint32_t>(scale, 2u, 8u); // full-frame mode needs 2x or more
             setEnvDefault("RRV_PCSX2_GS_FULL_SCALE", std::to_string(m_scale));
+            // Dec 9 (v1.0.5, lag at 6x+): copy mode brought the whole internal picture back to the CPU each frame
+            // (6x = 3840x2682, 41 MB) only for the window to shrink it to the screen. The bridge's own size cap
+            // (LOCAL_PATCHES.md, RRV_PCSX2_GS_SNAPSHOT_MAX; shape kept, 2:1 steps so no detail is skipped) now shrinks
+            // it on the graphics card to the largest screen first. 1440p AMD, 6x: 32 -> 8 ms lag, every picture shown
+            // (it was ~55/s). Below the screen size nothing changes. TEK_SNAPSHOT_FULL=1: the old full-size copy.
+            if (const char *full = std::getenv("TEK_SNAPSHOT_FULL"); !(full && *full == '1'))
+            {
+                uint32_t sw = 0u, sh = 0u;
+                largestScreen(sw, sh);
+                if (sw >= 640u && sh >= 448u)
+                {
+                    setEnvDefault("RRV_PCSX2_GS_SNAPSHOT_MAX", std::to_string(sw) + "x" + std::to_string(sh));
+                    std::fprintf(stderr, "[pcsx2gs] copy-back picture capped at %s (largest screen)\n",
+                                 std::getenv("RRV_PCSX2_GS_SNAPSHOT_MAX"));
+                }
+            }
             // PCSX2 GameIndex SLUS-20864 (The Punisher): roundSprite 2 (fonts), recommended blending level 2
             setEnvDefault("RRV_PCSX2_GS_FULL_ROUND_SPRITE", "2");
             setEnvDefault("RRV_PCSX2_GS_BLENDING", "2");
@@ -447,8 +484,51 @@ namespace
             setEnvDefault("RRV_PCSX2_GS_TEXTURES_DIR", dir + pack);
             setEnvDefault("RRV_PCSX2_GS_TEXTURE_SERIAL", "SLUS-20864");
             setEnvDefault("RRV_PCSX2_GS_TEXTURE_REPLACE", "1"); // our PC key prompts / font pack, if present
+            // v1.0.5 (Dec 9 night): ~900 of TeK's HD pictures can't be made from the disc (PCSX2 saved them with
+            // leftover video memory, or HUD sheets built while the game runs). Setup lists their names in
+            // hd-later.txt; PCSX2 saves each one the first time the game shows it (dumps\), and when the game closes
+            // hd-later.cmd upscales them the same way TeK's were made (ps2_runtime.cpp, tekHdLaterAfterExit).
+            // TEK_HD_COLLECT=0 turns it off.
+            if (useHd && std::filesystem::exists(dir + "hd-later.txt", hdEc))
+            {
+                const char *collect = std::getenv("TEK_HD_COLLECT");
+                if (!(collect && *collect == '0'))
+                {
+                    setEnvDefault("RRV_PCSX2_GS_TEXTURE_DUMP", "1");
+                    std::fprintf(stderr, "[pcsx2gs] saving the textures on the HD list the first time they show (hd-later.txt)\n");
+                }
+            }
             std::error_code ec;
             std::filesystem::create_directories(dir + "shadercache", ec);
+            // v1.0.5 (Dec 9 night): PCSX2 keeps its compiled shaders in pcsx2-data\cache (its startup settings put the
+            // cache there, over RRV_PCSX2_GS_CACHE_DIR, so shadercache\ stays empty). A new install had none: the first
+            // start froze ~4 s and every new effect hitched the first time it showed (measured: 3991 ms, then 537 ms at
+            // the intro; 18-77 ms on later starts). pcsx2-gs-bridge\shader-seed\ holds the DirectX and Vulkan shader
+            // caches made while TeK played (PCSX2's own shaders compiled to DXBC / SPIR-V: the same on every graphics
+            // card; never game data). Copied once per pair, only when that cache isn't there yet. TEK_SHADER_SEED=0: off.
+            if (const char *seed = std::getenv("TEK_SHADER_SEED"); !(seed && *seed == '0'))
+            {
+                const std::string from = dir + "pcsx2-gs-bridge\\shader-seed\\", to = dir + "pcsx2-data\\cache\\";
+                int copied = 0;
+                for (const char *base : {"d3d_shaders_sm50", "vulkan_shaders"})
+                {
+                    const std::string idx = std::string(base) + ".idx", bin = std::string(base) + ".bin";
+                    std::error_code sEc;
+                    if (!std::filesystem::exists(from + idx, sEc) || !std::filesystem::exists(from + bin, sEc) ||
+                        std::filesystem::exists(to + idx, sEc) || std::filesystem::exists(to + bin, sEc))
+                        continue;
+                    std::filesystem::create_directories(to, sEc);
+                    if (std::filesystem::copy_file(from + bin, to + bin, sEc) && std::filesystem::copy_file(from + idx, to + idx, sEc))
+                        ++copied;
+                    else
+                    {
+                        std::filesystem::remove(to + bin, sEc);
+                        std::filesystem::remove(to + idx, sEc);
+                    }
+                }
+                if (copied)
+                    std::fprintf(stderr, "[pcsx2gs] shader cache: started from the shipped one (%d of 2), no compiling on first play\n", copied);
+            }
             std::fprintf(stderr, "[pcsx2gs] scale %ux, round sprite 2, blending 2, textures %s%s\\SLUS-20864\n", m_scale, dir.c_str(),
                          pack.c_str());
         }

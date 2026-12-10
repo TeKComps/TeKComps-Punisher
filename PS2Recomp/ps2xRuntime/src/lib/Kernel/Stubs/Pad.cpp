@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include "Pad.h"
 #include "runtime/ps2_pad.h"
+#include "runtime/tek_movies.h"
 #include "runtime/ps2_pad_rumble.h"
 #include "runtime/ps2_text_swaps.h"
 
@@ -905,6 +906,27 @@ namespace ps2_stubs
             return;
         }
 
+        // TeK, Dec 9: the intro always plays to the end (no button skips it). Other game movies: a mouse click (R1)
+        // or a press left over from before doesn't skip them, only Start and the face buttons do, after their first
+        // second. Here, after every source (keyboard, mouse, controller, test scripts), so all of them go through it.
+        double secondsIn = 0.0;
+        bool noSkip = false;
+        if (tek_movies::gameMoviePlaying(secondsIn, noSkip))
+        {
+            const uint16_t skips = 0x0008u | 0x4000u | 0x2000u | 0x8000u | 0x1000u; // Start, Cross, Circle, Square, Triangle
+            const uint16_t before = static_cast<uint16_t>(data[2] | (data[3] << 8));
+            const uint16_t held = (noSkip || secondsIn < 1.0) ? 0xFFFFu : static_cast<uint16_t>(~skips);
+            const uint16_t btns = static_cast<uint16_t>(before | held); // 1 = up
+            static int s_said = 0;
+            if (before != btns && s_said < 5)
+            {
+                ++s_said;
+                std::fprintf(stderr, "[movies] a press during the movie (%.1f s in) not counted as skip: %04x\n", secondsIn,
+                             static_cast<unsigned>(static_cast<uint16_t>(~before & btns)));
+            }
+            data[2] = static_cast<uint8_t>(btns & 0xFFu);
+            data[3] = static_cast<uint8_t>(btns >> 8);
+        }
         static const bool padLog = std::getenv("VENDETTA_PADLOG") != nullptr;
         static uint32_t lastButtons[kPadPortCount][kPadSlotCount] = {{0x10000u, 0x10000u, 0x10000u, 0x10000u},
                                                                       {0x10000u, 0x10000u, 0x10000u, 0x10000u}}; // so the first read is logged too

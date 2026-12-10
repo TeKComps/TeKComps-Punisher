@@ -64,6 +64,10 @@ BELOW_NORMAL = 0x00004000
 CREATE_NO_WINDOW = 0x08000000
 
 
+# the Python tools setup starts (texture and font scripts) read and write UTF-8 whatever the PC's language
+os.environ.setdefault('PYTHONUTF8', '1')
+
+
 class SetupError(Exception):
     """An error with a plain explanation and what to try."""
 
@@ -587,8 +591,11 @@ def check_game(path):
         if h != GAMEDEF['elf_sha256'].upper():
             raise SetupError('bad-version', 'This is The Punisher (USA), but its game program is different from the '
                              'one TeKComps knows (%s, %d bytes).' % (h[:16], len(data)),
-                             ['The disc image may be damaged or modified: make it again from your own disc.',
-                              'Patched or translated versions are not supported.'])
+                             ['The disc image may be damaged or patched: make it again from your own disc, unpatched '
+                              '(a clean copy is 1,990,492,160 bytes, CRC32 778C9170).',
+                              'Patched for uncensored interrogations, widescreen or cheats? TeKComps has its own: '
+                              'Version Original (uncensored) and widescreen are built in, so use the unpatched image.',
+                              'Translated versions are not supported.'])
         if is_dir:
             missing = [n for n in GAMEDEF['disc_must_have'] if not os.path.exists(os.path.join(path, n))]
         else:
@@ -941,14 +948,23 @@ def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
                 if not queue or errors:
                     return
                 cmd, o = queue.pop(0)
-            if os.path.exists(o):
-                os.remove(o)
             try:
+                if os.path.exists(o):
+                    os.remove(o)
                 run(cmd, what='Compiling part %s' % os.path.basename(o), low_priority=True, env=env)
-            except SetupError as e:
-                with lock:
-                    errors.append(e)
-                return
+            except (SetupError, OSError):
+                # a virus scanner can hold a file for a moment: wait and try that part once more
+                time.sleep(3)
+                try:
+                    if os.path.exists(o):
+                        os.remove(o)
+                    run(cmd, what='Compiling part %s' % os.path.basename(o), low_priority=True, env=env)
+                    info('Part %s compiled on the second try.' % os.path.basename(o))
+                except (SetupError, OSError) as e:
+                    with lock:
+                        errors.append(e if isinstance(e, SetupError) else SetupError(
+                            'compile', 'A file could not be written: %s' % e, AV_TIPS))
+                    return
             with lock:
                 done[0] += 1
                 el = time.time() - t0
@@ -974,11 +990,28 @@ def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
     os.makedirs(os.path.dirname(exe_out), exist_ok=True)
     run(cxx + b['link']['flags'] + ['@' + fwd(rsp), '-o', fwd(tmp_exe)] + b['link']['after'],
         what='Linking the game', low_priority=True, env=env)
-    os.replace(tmp_exe, exe_out)
+    replace_retry(tmp_exe, exe_out)
     for extra in (tmp_exe[:-4] + '.pdb', exe_out[:-4] + '.part.pdb'):
         if os.path.exists(extra):
             os.remove(extra)
     emit('progress', done=1, total=1, text='The game is built')
+
+
+AV_TIPS = ['A virus scanner may be holding the game\'s files: wait a minute and try again, or add the TeKComps '
+           'Punisher folder to its exclusions.']
+
+
+def replace_retry(src, dst, seconds=30):
+    """os.replace, retried for up to 30 s while a virus scanner holds the file."""
+    end = time.time() + seconds
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as e:
+            if time.time() > end:
+                raise SetupError('link', 'The game file could not be put in place: %s' % e, AV_TIPS)
+            time.sleep(1)
 
 
 def nice_time(s):
@@ -1015,11 +1048,60 @@ def make_achievements(dest):
         what='Making the achievement pictures and sound', low_priority=True)
 
 
-def make_hud(dest, jobs):
-    """The HD HUD and fonts (textures-hud): pictures from the player's own game, made sharp on this PC."""
-    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-         os.path.join(ROOT, 'tools', 'scripts', 'hud', 'make-hud.ps1'), '-Data', dest, '-Python', sys.executable],
-        what='Making the HD HUD', low_priority=False)
+def get_hd_tools(dest):
+    """Real-ESRGAN and texconv (pinned, SHA-256 checked) for the HD option. Kept in setup\\hd-tools (not removed at
+    the end like the compiler): the game uses them after a session to make the rest of the HD pictures (hd-later)."""
+    tc = setup_dir(dest, 'hd-tools')
+    r = TOOLCHAINS['realesrgan']
+    folder = os.path.join(tc, r['folder'])
+    exe = None
+    if os.path.exists(os.path.join(folder, '.complete')):
+        exe = next((os.path.join(a, r['exe']) for a, _d, fs in os.walk(folder) if r['exe'] in fs), None)
+    if not exe:
+        z = download(r, setup_dir(dest, 'downloads'), 'Downloading Real-ESRGAN (%d MB, once)' % (r['size'] >> 20))
+        if os.path.exists(folder):
+            shutil.rmtree(folder)
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(folder)
+        open(os.path.join(folder, '.complete'), 'w').close()
+        exe = next((os.path.join(a, r['exe']) for a, _d, fs in os.walk(folder) if r['exe'] in fs), None)
+        if not exe:
+            raise SetupError('bad-download', 'Real-ESRGAN could not be unpacked.', ['Start the setup again.'])
+    t = TOOLCHAINS['texconv']
+    texconv = download(t, os.path.join(tc, 'texconv'), 'Downloading texconv (1 MB, once)')
+    return exe, texconv
+
+
+def make_hd(dest, full, allow_download=True):
+    """The PC key pictures and HD fonts (always, seconds); with the HD option also the HD level textures and the HD
+    intro (Real-ESRGAN on the graphics card, about 6 minutes on a fast card, longer on slower ones). All from the player's own disc."""
+    cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+           os.path.join(ROOT, 'tools', 'scripts', 'hd', 'make-hd.ps1'), '-Data', dest, '-Python', sys.executable]
+    if full:
+        if not allow_download:
+            raise SetupError('needs-download', 'The HD textures need Real-ESRGAN (45 MB) and texconv (1 MB): a one-time '
+                             'download from github.com.', ['Start the setup again and allow the download.'])
+        esrgan, texconv = get_hd_tools(dest)
+        cmd += ['-Level', '-Intro', '-RealEsrgan', esrgan, '-Texconv', texconv]
+    run(cmd, what='Making the HD textures' if full else 'Making the PC key pictures and HD fonts', low_priority=not full)
+    if full:
+        write_hd_later(dest, esrgan, texconv)
+
+
+def write_hd_later(dest, esrgan, texconv):
+    """The HD pictures the disc can't give (hd-later-names.txt): the game saves them while it runs and starts
+    hd-later.cmd when it closes, which upscales them like TeK's (tools/scripts/hd/hd-later.ps1)."""
+    game = os.path.join(dest, 'game')
+    shutil.copy2(os.path.join(ROOT, 'tools', 'scripts', 'hd', 'hd-later-names.txt'), os.path.join(game, 'hd-later.txt'))
+    logs = os.path.join(dest, 'logs')
+    os.makedirs(logs, exist_ok=True)
+    script = os.path.join(ROOT, 'tools', 'scripts', 'hd', 'hd-later.ps1')
+    with open(os.path.join(game, 'hd-later.cmd'), 'w', encoding='utf-8', newline='\r\n') as f:
+        f.write('@echo off\n')
+        f.write('rem TeKComps: made by setup. The game starts this when it closes, if it saved textures on the HD list.\n')
+        f.write('chcp 65001 >nul\n')
+        f.write('powershell -NoProfile -ExecutionPolicy Bypass -File "%s" -Game "%s" -RealEsrgan "%s" -Texconv "%s" >> "%s" 2>&1\n'
+                % (script, game, esrgan, texconv, os.path.join(logs, 'hd-later.log')))
 
 
 # files the player owns: never in files.sha256, never replaced
@@ -1099,8 +1181,9 @@ def prepare(a):
              ('build', 'Compiling the game (the longest step)'), ('folder', 'Setting up the game folder')]
     if opts['achievements']:
         steps.append(('achievements', 'Making the achievement pictures and sound from your disc'))
+    steps.append(('keys', 'Making the PC key pictures and HD fonts from your disc'))
     if opts['hud']:
-        steps.append(('hud', 'Making the HD HUD and fonts from your disc'))
+        steps.append(('hud', 'Making the HD textures and HD intro from your disc (about 6 minutes on a fast graphics card, longer on slower ones)'))
     steps.append(('finish', 'Finishing'))
     t_all = time.time()
     gen = setup_dir(dest, 'work', 'gen')
@@ -1132,8 +1215,10 @@ def prepare(a):
             make_game_folder(dest)
         elif key == 'achievements':
             make_achievements(dest)
+        elif key == 'keys':
+            make_hd(dest, False)
         elif key == 'hud':
-            make_hud(dest, jobs)
+            make_hd(dest, True, a.allow_download)
         elif key == 'finish':
             finish(dest, opts, a.keep_compiler)
         st.mark(key, 'done')
@@ -1231,7 +1316,7 @@ def main(argv):
     p.add_argument('--game', default='')
     p.add_argument('--data', default='')
     p.add_argument('--allow-download', action='store_true', help='the player agreed to download the compiler')
-    p.add_argument('--hud', action='store_true', help='also make the HD HUD from the disc (Real-ESRGAN, Vulkan)')
+    p.add_argument('--hud', action='store_true', help='also make the HD level textures and HD intro from the disc (Real-ESRGAN, Vulkan; about 6 min on a fast graphics card)')
     p.add_argument('--no-achievements', action='store_true')
     p.add_argument('--keep-compiler', action='store_true')
     p.add_argument('--rebuild', action='store_true', help='build again even if it is already built')

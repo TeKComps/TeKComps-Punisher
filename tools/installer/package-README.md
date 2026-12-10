@@ -14,7 +14,18 @@ Unofficial fan project, not affiliated with or endorsed by Marvel, Disney, THQ, 
 4. It asks before downloading the Zig compiler (about 100 MB from pypi.org, MIT license), then builds the game from
    your copy on your PC, once. On a 16-thread CPU this took 10 to 20 minutes; fewer cores take longer. The compiler
    is removed afterward.
-5. After that, `TeKComps Punisher.exe` starts the game straight away. Hold **Shift** while starting it to rebuild.
+5. It asks whether to make the **HD look** too (recommended): HD textures for the levels and the HD intro movie,
+   made from your disc on your graphics card. This downloads Real-ESRGAN (45 MB) and texconv (1 MB) from github.com
+   and adds about 6 minutes on a fast graphics card (longer on slower ones), once. The PC key pictures and HD fonts are made either way.
+6. After that, `TeKComps Punisher.exe` starts the game straight away. Hold **Shift** while starting it to rebuild
+   (or to add the HD look later).
+
+## In the game
+
+- **F1**: settings (picture, sound, keys, HD on or off). **F12**: screenshot. **Esc**: back (it no longer quits).
+- Keyboard and mouse or any controller; the on-screen button pictures follow what you used last.
+- HD textures and HD fonts are on by default; F1 > Graphics turns them off for the original look. The intro always
+  plays to the end (it can't be skipped).
 
 Everything is written inside this folder (`recompdata\`), or in the folder RecompLauncher gives
 (`RECOMPLAUNCHER_DATA`). Nothing goes into AppData, Documents or the registry, and no admin rights are needed.

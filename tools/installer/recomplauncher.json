@@ -31,6 +31,14 @@
         "os": ["windows"],
         "required": true,
         "license": { "name": "Zig (MIT License)", "url": "https://github.com/ziglang/zig/blob/master/LICENSE" }
+      },
+      {
+        "id": "hd",
+        "label": "Make the HD look (recommended): HD level textures and the HD intro from your disc",
+        "note": "Downloads Real-ESRGAN (45 MB) and texconv (1 MB) from github.com and adds about 6 minutes on a fast graphics card (longer on slower ones), once. The last HD pictures are made after you play (each shows from the next start). The PC key pictures and HD fonts are made either way.",
+        "args": ["--hud"],
+        "os": ["windows"],
+        "license": { "name": "Real-ESRGAN (BSD-3-Clause), DirectXTex texconv (MIT)", "url": "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE" }
       }
     ]
   },
@@ -108,13 +116,13 @@
     },
     {
       "id": "resolution", "label": "Internal Resolution", "group": "Graphics",
-      "help": "How sharp the 3-D is drawn, in times the PS2's resolution. Higher needs a faster graphics card, and above 3x it adds lag unless Picture Path is Direct.",
+      "help": "How sharp the 3-D is drawn, in times the PS2's resolution. Higher needs a faster graphics card. 6x and 8x also set Picture Path to Direct, the only way they show all 60 pictures a second.",
       "choices": [
         { "label": "2x", "set": { "graphics/internal_resolution": "2" } },
         { "label": "3x (1920x1344)", "set": { "graphics/internal_resolution": "3" } },
         { "label": "4x", "set": { "graphics/internal_resolution": "4" } },
-        { "label": "6x", "set": { "graphics/internal_resolution": "6" } },
-        { "label": "8x", "set": { "graphics/internal_resolution": "8" } }
+        { "label": "6x (Direct)", "set": { "graphics/internal_resolution": "6", "graphics/present": "\"direct\"" } },
+        { "label": "8x (Direct)", "set": { "graphics/internal_resolution": "8", "graphics/present": "\"direct\"" } }
       ],
       "defaults": { "graphics/internal_resolution": "3" }
     },
@@ -130,7 +138,7 @@
     },
     {
       "id": "present", "label": "Picture Path", "group": "Graphics",
-      "help": "Direct: the renderer shows the picture itself (less work each frame, less lag; newer). Copy: through the CPU (tested longest).",
+      "help": "Direct: the renderer shows the picture itself (less work each frame, less lag; newer). Copy: through the CPU (tested longest). 6x and 8x need Direct; FSR 4 and frame generation need Copy.",
       "choices": [
         { "label": "Copy", "set": { "graphics/present": "\"copy\"" } },
         { "label": "Direct (less lag)", "set": { "graphics/present": "\"direct\"" } }
@@ -145,6 +153,16 @@
         { "label": "Vulkan", "set": { "graphics/backend": "\"vulkan\"" } }
       ],
       "defaults": { "graphics/backend": "\"d3d11\"" }
+    },
+    {
+      "id": "hd_textures", "label": "HD Textures", "group": "Graphics",
+      "help": "Made from your disc during setup (tick the HD option). HUD only: the HD fonts and HUD with the game's own level textures. Off: the game's own look; the PC key pictures stay.",
+      "choices": [
+        { "label": "On", "set": { "graphics/hd_textures": "true", "graphics/hd_level_textures": "true" } },
+        { "label": "HUD only", "set": { "graphics/hd_textures": "true", "graphics/hd_level_textures": "false" } },
+        { "label": "Off", "set": { "graphics/hd_textures": "false", "graphics/hd_level_textures": "true" } }
+      ],
+      "defaults": { "graphics/hd_textures": "true", "graphics/hd_level_textures": "true" }
     },
     {
       "id": "volume", "label": "Volume", "group": "Sound",
@@ -194,7 +212,5 @@
       "defaults": { "gameplay/skip_intro": "false" }
     }
   ],
-  "system": {
-    "windows": { "version": "10" }
-  }
+  "system": {"windows": {"version": "10.0.18363", "graphics": {"d3d11": "11_0", "vulkan": "1.2"}}}
 }

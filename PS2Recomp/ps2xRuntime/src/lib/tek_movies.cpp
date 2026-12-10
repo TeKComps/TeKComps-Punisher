@@ -1,3 +1,4 @@
+#include <cctype>
 // TeKComps: HD movies over the game's own movie player (tek_movies.h). Dec 7, 2026.
 #include "runtime/tek_movies.h"
 #include "raylib.h"
@@ -147,8 +148,38 @@ namespace tek_movies
         }
     }
 
+    namespace
+    {
+        std::atomic<double> g_bikStartedAt{-1.0}, g_bikSteppedAt{-1.0};
+        std::atomic<bool> g_bikIsIntro{false}; // TeK, Dec 9: the intro always plays to the end (no skipping)
+        double bikNow()
+        {
+            using namespace std::chrono;
+            static const steady_clock::time_point t0 = steady_clock::now();
+            return duration<double>(steady_clock::now() - t0).count();
+        }
+    }
+
+    bool gameMoviePlaying(double &secondsIn, bool &noSkip)
+    {
+        noSkip = g_bikIsIntro.load(std::memory_order_relaxed);
+        const double now = bikNow(), stepped = g_bikSteppedAt.load(std::memory_order_relaxed);
+        const double started = g_bikStartedAt.load(std::memory_order_relaxed);
+        if (stepped < 0.0 || started < 0.0 || now - stepped > 2.0)
+            return false;
+        secondsIn = now - started;
+        return true;
+    }
+
     void onMovieStart(const char *guestName)
     {
+        g_bikStartedAt.store(-1.0, std::memory_order_relaxed); // the first step of this movie sets it (noteFrame)
+        g_bikSteppedAt.store(-1.0, std::memory_order_relaxed);
+        {
+            std::string n = guestName ? guestName : "";
+            for (auto &c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            g_bikIsIntro.store(n.find("intro.bik") != std::string::npos, std::memory_order_relaxed);
+        }
         std::shared_ptr<Movie> old;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
@@ -204,6 +235,12 @@ namespace tek_movies
 
     void noteFrame()
     {
+        {
+            const double now = bikNow();
+            g_bikSteppedAt.store(now, std::memory_order_relaxed);
+            double none = -1.0;
+            g_bikStartedAt.compare_exchange_strong(none, now, std::memory_order_relaxed);
+        }
         std::lock_guard<std::mutex> lock(g_mutex);
         if (!g_movie)
             return;
@@ -231,7 +268,9 @@ namespace tek_movies
         // the game's movie ended or was skipped (its player stopped stepping) or the file ran out
         const double now = clockSeconds();
         const double last = mv->lastStep.load();
-        const bool gameDone = last >= 0.0 && now - last > 0.35;
+        // 2 s, not 0.35 (TeK, Dec 9: "my intro does not always play"): loading as the intro starts froze the game
+        // thread for 0.35 s (ffmpeg starting, disc reads), and that ended the HD intro after 1 s.
+        const bool gameDone = last >= 0.0 && now - last > 2.0;
         if (gameDone) // (a replacement shorter than the game's movie holds its last picture until then)
         {
             {

@@ -757,7 +757,7 @@ namespace tek_settings_menu
             if (combo("##present", &g_now.present, {"Copy (as before)", "Direct (faster, new)"}))
                 saveValue("graphics", "present", quoted(g_now.present ? "direct" : "copy"));
 
-            row("Internal resolution", "How sharp the 3-D is: times the PS2's 640 x 448. Higher costs more each frame.",
+            row("Internal resolution", "How sharp the 3-D is: times the PS2's 640 x 448. Higher costs more each frame. For 6x and 8x set Picture path to Direct.",
                 g_now.resolution != g_start.resolution);
             {
                 char shown[48];

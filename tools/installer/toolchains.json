@@ -20,12 +20,21 @@
   "note": "BtbN's dated autobuild (LGPL, no --enable-gpl). Dated builds are removed after a while: before a release, check the URL still works (tools/installer/check-downloads.py) or move the pin."
  },
  "realesrgan": {
-  "name": "Real-ESRGAN ncnn Vulkan 20220424",
+  "name": "Real-ESRGAN ncnn Vulkan 0.2.5.0 (BSD-3-Clause)",
   "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip",
   "file": "realesrgan-ncnn-vulkan-20220424-windows.zip",
   "size": 45474481,
   "sha256": "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d",
   "folder": "realesrgan",
-  "note": "BSD-3. Makes the HD HUD from the player's own game pictures, on the player's graphics card (Vulkan)."
+  "exe": "realesrgan-ncnn-vulkan.exe",
+  "note": "Only with the HD option: makes the HD level textures and the HD intro from the player's disc (the same tool TeK's pack was made with)."
+ },
+ "texconv": {
+  "name": "texconv (DirectXTex May 2026, MIT)",
+  "url": "https://github.com/microsoft/DirectXTex/releases/download/may2026/texconv.exe",
+  "file": "texconv.exe",
+  "size": 966480,
+  "sha256": "dcfdec10244e02cf5037fba089c55fb7e1326b1c8181742d77d15fa5cb5eef06",
+  "note": "Only with the HD option: turns the HD level textures into BC7 (GPU-ready), like TeK's textures-hd-bc7."
  }
 }
