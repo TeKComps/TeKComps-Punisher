@@ -5,6 +5,11 @@ body:
   - type: markdown
     attributes:
       value: |
+        # ⚠️ USE A CLEAN DISC IMAGE MADE FROM YOUR OWN DISC
+        ## Patched, modified, damaged, other-region or downloaded copies DO NOT WORK. That is not a bug.
+        **Reports caused by a bad disc image will be closed without an answer.** USA release only (SLUS-20864),
+        unpatched: a clean image is 1,990,492,160 bytes, CRC32 778C9170.
+
         Thanks for reporting! **Never attach game files, disc images, the built game or BIOS files**
         (issues with any of these are deleted). The game log and settings are enough.
 
