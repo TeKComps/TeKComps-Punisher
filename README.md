@@ -12,13 +12,16 @@ emulator wrapper.
 > **This repository and its releases contain no game files, game code, game text, art, sound or BIOS.** You need
 > your own copy of the game.
 
+## ⚠️ USE A CLEAN DISC IMAGE MADE FROM YOUR OWN DISC ⚠️
+
 > [!CAUTION]
-> # ⚠️ USE A CLEAN DISC IMAGE MADE FROM YOUR OWN DISC
-> ## Patched, modified, damaged, other-region or downloaded copies DO NOT WORK. That is not a bug.
-> **Reports caused by a bad disc image will be closed without an answer.** Make the image from your own PlayStation 2
-> disc of The Punisher, **USA (SLUS-20864)**, and don't patch it. A clean image is **1,990,492,160 bytes, CRC32
-> 778C9170**. Uncensored and widescreen are already built in: no patches needed. If setup says your game program
-> "is different", your image is the problem, not TeKComps.
+> **Patched, modified, damaged, other-region or downloaded copies DO NOT WORK. That is not a bug.**
+>
+> **Reports caused by a bad disc image will be closed without an answer.**
+>
+> Make the image from your own PlayStation 2 disc of The Punisher, USA (SLUS-20864), and don't patch it.
+> A clean image is **1,990,492,160 bytes**, CRC32 **778C9170**. Uncensored and widescreen are already built in:
+> no patches needed. If setup says your game program "is different", your image is the problem, not TeKComps.
 
 [How to play](#how-to-play) · [How it works](#how-it-works) · [PS2 vs TeKComps](#ps2-vs-tekcomps) ·
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
