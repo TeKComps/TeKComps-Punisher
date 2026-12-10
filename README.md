@@ -12,6 +12,11 @@ emulator wrapper.
 > **This repository and its releases contain no game files, game code, game text, art, sound or BIOS.** You need
 > your own copy of the game.
 
+**Made by TeKComps.** Official downloads are only on [this GitHub page](https://github.com/TeKComps/TeKComps-Punisher/releases)
+and the [RecompLauncher store](https://recomplauncher.com/game/tekcomps-punisher). Copies posted anywhere else aren't
+mine and may be changed or unsafe. The source is GPL v3: you're welcome to build on it, as long as you keep the
+credits and share your source too.
+
 ## ⚠️ USE A CLEAN DISC IMAGE MADE FROM YOUR OWN DISC ⚠️
 
 > [!CAUTION]
