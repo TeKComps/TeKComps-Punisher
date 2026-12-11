@@ -18,8 +18,10 @@ mine and may be changed or unsafe. The source is GPL v3: you're welcome to build
 credits and share your source too.
 
 > [!NOTE]
-> **Please be kind.** I'm not a game developer: I make TeKComps for free, in my own time. Every polite report with
-> logs gets read and answered. **I won't answer rude messages.**
+> **Please be kind.** I'm not a game developer: I make TeKComps for free, in my own time, on one main PC (AMD) and
+> one extra PC with an NVIDIA card that I can't test on all the time, and nobody else is making this. If you'd like it
+> done differently, the source is open and I built it with Claude: you're welcome to make your own. Every polite
+> report with logs gets read and answered. **I won't answer rude messages.**
 
 ## ⚠️ USE A CLEAN DISC IMAGE MADE FROM YOUR OWN DISC ⚠️
 
