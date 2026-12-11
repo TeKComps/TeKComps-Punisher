@@ -275,14 +275,14 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 ## Known issues
 
 - **Tested only on AMD (Radeon RX 9070 XT).** NVIDIA GPUs are not tested yet (players have reported crashes and no
-  cutscene sound on RTX 3060/5070; the freeze at the first interrogation was found and fixed in v1.0.4, on every
+  cutscene sound on RTX 3060/5070 (the level movies have no sound on every card, AMD too: being fixed next); the freeze at the first interrogation was found and fixed in v1.0.4, on every
   graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
   have a problem, please report it (see Reporting a bug).
 - **NVIDIA + HD textures:** on an RTX 5070 Laptop (v1.0.6, newest driver 621.47) HD textures broke most textures and
   dropped the frame rate to single digits; without HD the game ran well. **From v1.0.7 NVIDIA cards start with HD
   textures off.** v1.0.8: the cause was found on an RTX 3070 (the HD step on the player's PC crashed the graphics card
-  on driver 617.42 and made wrong pictures); every HD picture is now checked. Not confirmed on NVIDIA yet: update
-  your driver, build again with the HD look, turn HD on and tell us in #3 how it looks.
+  on driver 617.42 and made wrong pictures); every HD picture is now checked. Confirmed clean on an RTX 5070 (Dec 11), but about
+  half the HD pictures are left out there (they show the normal texture); HD still starts off on NVIDIA.
 - **NVIDIA: graphical glitches** have been reported on RTX 4090s (v1.0.5, drivers 621.xx). The logs showed no error,
   and the cause is still unknown. Please send a **screenshot** of the glitch with your newest
   log; say if they go away with **F1 > Graphics > Picture path: Direct** or in **Safe mode** (F1 > Graphics > Safe
