@@ -48,7 +48,7 @@ credits and share your source too.
 > | Card | What it sets | Why |
 > |---|---|---|
 > | AMD | Direct3D 11, Copy, 3x, HD textures **on** | tested on a Radeon RX 9070 XT |
-> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA the HD step made wrong pictures (cause found, v1.0.8 checks every picture; not confirmed on NVIDIA yet) |
+> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA the HD step made wrong pictures (v1.0.8 checks every picture: clean on an RTX 5070, about half left out) |
 > | Intel | Direct3D 11, Copy, 2x, HD textures on | the safest settings; not played on a real Intel card yet |
 >
 > **Changing them:** everything can be changed in F1 > Graphics. Higher resolution, HD textures and extras cost more
@@ -70,15 +70,14 @@ credits and share your source too.
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
-> **v1.0.8: the cause of the wrong HD textures on NVIDIA is found.** The HD textures are made on *your* PC, on your
-> graphics card, during setup. On an RTX 3070 (NVIDIA driver 617.42) that step crashed the graphics card (a known
-> NVIDIA driver bug) and wrote wrong pictures into the HD pack. **v1.0.8 checks every HD picture against the game's
-> own** (wrong ones are made again another way or left out), stops the HD step if the graphics card hangs, fixes black
-> F12 screenshots and warns about NVIDIA drivers 616/617 ([what's new and what was tested](../../releases/tag/v1.0.8)).
+> **v1.0.9: Slaughter mode's "zebra stripes" in widescreen are fixed** (16:9 and 21:9, every graphics card): the
+> widescreen HUD fit squeezed the full-screen Slaughter effect like a piece of the HUD. Thanks to ZeNamina for the logs
+> ([what's new and what was tested](../../releases/tag/v1.0.9)).
 >
-> **Honestly:** the fix hasn't been played on an NVIDIA card yet, so **NVIDIA still starts with HD textures off**. To
-> try HD on NVIDIA: update your driver, let v1.0.8 build again with the HD look (or hold Shift while starting), then
-> F1 > Graphics > HD textures ON, and tell us in [#3](../../issues/3) whether the textures look right.
+> **NVIDIA + HD textures:** v1.0.8 checks every HD picture against the game's own; a player on an RTX 5070 confirmed
+> the textures are clean. On that card about half the HD pictures were left out (they show the normal texture), so
+> **NVIDIA still starts with HD textures off**. To try HD on NVIDIA: update your driver, let the game build again with
+> the HD look (or hold Shift while starting), then F1 > Graphics > HD textures ON. More in [#3](../../issues/3).
 >
 > **v1.0.7 fixed a crash after about 15 minutes of play** (at a level load, on every graphics card: the game ran out
 > of memory for its threads), **counts a game that stops on an error as a crash** (crash note, Safe mode offer;
@@ -106,7 +105,7 @@ credits and share your source too.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.8-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.9-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -152,7 +151,7 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.8 |
+| | PlayStation 2 | TeKComps Punisher v1.0.9 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -432,7 +431,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.8 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.9 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

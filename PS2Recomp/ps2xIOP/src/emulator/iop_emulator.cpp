@@ -1215,7 +1215,12 @@ namespace ps2x::iop::detail
                 const char *v = std::getenv("TEK_LOADER_PRIORITY");
                 return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0x40u;
             }();
-            constexpr uint64_t kSettleCap = 4000000u; // IOP cycles (~108 ms)
+            // IOP cycles (~108 ms); TEK_MODULE_SETTLE_CAP=<cycles> (tests, Dec 11: the level movies' second sound module
+            // never blocked within the cap)
+            static const uint64_t kSettleCap = [] {
+                const char *v = std::getenv("TEK_MODULE_SETTLE_CAP");
+                return v && *v ? static_cast<uint64_t>(std::strtoull(v, nullptr, 0)) : static_cast<uint64_t>(4000000u);
+            }();
             if (!enabled || activeCpu != nullptr || callDepth != 0u)
                 return;
             const int first = kernel.readyThreadInRange(module.base, module.size, loaderPriority);

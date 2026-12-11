@@ -19,6 +19,7 @@
 #include "runtime/tek_movies.h"
 #include "runtime/tek_vk_output.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <map>
@@ -588,14 +589,54 @@ void tek_projection(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 // test or ZTST = always (VENDETTA_HUDLOG in the alley: the health bar, skulls, score digits). The 3-D light halos are
 // sprites too but depth-tested (ZTST = GEQUAL); the full-screen dark layer and the clears have no texture; the 128x128
 // render target is narrower. The GS front end squeezes each HUD element back to its 4:3 shape around its corner.
+// v1.0.9 (Dec 11, #3 "zebra stripes" in Slaughter mode, 16:9 only): Slaughter mode's full-screen effect copies the
+// game's own 3-D picture back over itself in vertical strips of textured sprites, with no depth test, so the rule took
+// each strip for a HUD element and squeezed it towards its corner: black gaps between the strips. A sprite whose
+// texture is a picture the 3-D scene was drawn into (a depth-tested draw into a 512+ wide buffer, remembered here) is
+// a full-screen effect, not HUD: it stays where the game put it. TEK_HUD_SCENE_READS=1 = the old rule.
+namespace
+{
+    struct TekSceneTarget
+    {
+        uint32_t firstBlock = 0, endBlock = 0; // in 256-byte texture blocks
+    };
+    std::array<TekSceneTarget, 4> g_tekSceneTargets{};
+    size_t g_tekSceneTargetNext = 0;
+}
+
 bool tek_hudRule(const GSPrimReg &prim, const GSContext &context)
 {
+    const uint64_t test = context.test;
+    const bool depthTested = ((test >> 16) & 1u) != 0u && ((test >> 17) & 3u) != 1u;
+    if (depthTested && context.frame.fbw * 64u >= 512u)
+    {
+        // a 3-D scene picture: frame pages (2048 words) -> texture blocks (64 words), 640 x 512 x 4 bytes at most
+        const uint32_t first = context.frame.fbp * 32u;
+        const uint32_t end = first + (context.frame.fbw * 64u * 512u * 4u) / 256u;
+        bool known = false;
+        for (const TekSceneTarget &t : g_tekSceneTargets)
+            known |= t.firstBlock == first && t.endBlock == end;
+        if (!known)
+        {
+            g_tekSceneTargets[g_tekSceneTargetNext] = {first, end};
+            g_tekSceneTargetNext = (g_tekSceneTargetNext + 1u) % g_tekSceneTargets.size();
+        }
+    }
     if (prim.type != GS_PRIM_SPRITE || !prim.tme)
         return false;
-    const uint64_t test = context.test;
-    if (((test >> 16) & 1u) != 0u && ((test >> 17) & 3u) != 1u)
+    if (depthTested)
         return false;
-    return context.frame.fbw * 64u >= 512u;
+    if (context.frame.fbw * 64u < 512u)
+        return false;
+    static const bool oldRule = [] {
+        const char *v = std::getenv("TEK_HUD_SCENE_READS");
+        return v && v[0] == '1';
+    }();
+    if (!oldRule)
+        for (const TekSceneTarget &t : g_tekSceneTargets)
+            if (t.endBlock > t.firstBlock && context.tex0.tbp0 >= t.firstBlock && context.tex0.tbp0 < t.endBlock)
+                return false; // reads the 3-D picture: a full-screen effect
+    return true;
 }
 
 // The aim mode (R3, a toggle): the camera update's object gets flag 0x400 at +0x2EC while aiming over the shoulder
@@ -1916,6 +1957,19 @@ namespace
                                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                                 if (tek_live::values().contentVersion.load(std::memory_order_relaxed) != 0)
                                     tek_applyVersion(rt->memory().getRDRAM());
+                                // Dec 11 test switch: TEK_CHEAT_SLAUGHTER=1 = the game's own unlimited Slaughter mode
+                                // (the debug console's slaughter_cheat, handler 0x151C90: one byte at 0x53B9E0)
+                                static const bool slaughterCheat = [] {
+                                    const char *v = std::getenv("TEK_CHEAT_SLAUGHTER");
+                                    return v && v[0] == '1';
+                                }();
+                                if (slaughterCheat)
+                                    if (uint8_t *b = getMemPtr(rt->memory().getRDRAM(), 0x0053B9E0u))
+                                        if (*b != 1u)
+                                        {
+                                            *b = 1u;
+                                            std::cerr << "[cheat] unlimited Slaughter mode on" << std::endl;
+                                        }
                             }
                         })
                 .detach();

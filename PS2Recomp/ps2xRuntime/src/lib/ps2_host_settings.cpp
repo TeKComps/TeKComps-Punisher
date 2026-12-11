@@ -209,6 +209,11 @@ namespace ps2_host_settings
             while (std::getline(in, line))
             {
                 ++lineNumber;
+                // v1.0.9: a file saved as "UTF-8 with BOM" (Notepad, PowerShell) starts with EF BB BF; it made the
+                // first line "not key = value" and lost that setting
+                if (lineNumber == 1 && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+                    static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF)
+                    line.erase(0, 3);
                 bool inString = false;
                 for (size_t i = 0; i < line.size(); ++i)
                 {

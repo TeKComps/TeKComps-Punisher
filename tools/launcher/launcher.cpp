@@ -529,7 +529,7 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
                           L"SETTINGS: press F1 in the game (controller: Back + Start). The game pauses; every setting says "
                           L"what it does, and \"restart to apply\" means it's used from the next start.\n\n"
                           L"At the first start the game asks for your graphics card and sets what works best on it, used "
-                          L"from the next start. NVIDIA: HD textures start OFF (wrong textures on NVIDIA up to v1.0.7; v1.0.8 checks every HD picture, not confirmed on NVIDIA yet: see the guide, part 3).\n\n"
+                          L"from the next start. NVIDIA: HD textures start OFF (wrong textures on NVIDIA up to v1.0.7; v1.0.8 checks every HD picture: clean on an RTX 5070; see the guide, part 3).\n\n"
                           L"IF SOMETHING GOES WRONG, before reporting: broken picture or crashes = F1 > Graphics > Safe mode, "
                           L"then restart. Broken textures on NVIDIA = F1 > Graphics > HD textures off, then restart.\n\n"
                           L"Everything is in \"HOW TO PLAY - settings and F1.txt\" (it opens now).\n\n"

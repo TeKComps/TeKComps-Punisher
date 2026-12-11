@@ -14,7 +14,8 @@ The full guide is **`HOW TO PLAY - settings and F1.txt`** in this folder (it als
   Intel) and sets what works best on it, **from the next start**. AMD: tested (Radeon RX 9070 XT). NVIDIA and Intel:
   the safest settings. **NVIDIA: HD textures start OFF**: on NVIDIA cards (RTX 3070, driver 617.42) the HD step
   crashed the graphics card and made wrong HD pictures. **v1.0.8 checks every HD picture** and leaves out wrong ones;
-  probably fixed, **not confirmed on NVIDIA yet**. To try it: update the NVIDIA driver, hold Shift while starting to
+  a player on an RTX 5070 confirmed clean textures (about half the HD pictures were left out there: they show the normal
+  texture). To try it: update the NVIDIA driver, hold Shift while starting to
   build again with the HD look, then F1 > Graphics > HD textures ON (see the guide, part 3).
 - **Changing them:** anything can be changed in F1. Higher resolution, HD textures and extras cost more of your
   graphics card; a setting that doesn't suit your card can glitch the picture or crash the game.
