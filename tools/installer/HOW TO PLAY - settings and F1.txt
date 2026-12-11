@@ -1,0 +1,91 @@
+TeKComps Punisher - HOW TO PLAY, THE SETTINGS (F1), AND WHAT TO DO IF SOMETHING GOES WRONG
+==========================================================================================
+
+READ THIS BEFORE YOU REPORT A PROBLEM. Most problems are fixed by a setting below (part 4).
+Reports that skip these steps, or that come from a patched or downloaded disc image, will be ignored.
+
+
+1. STARTING THE GAME
+--------------------
+- Start "TeKComps Punisher.exe" and pick a disc image (.iso or .chd) made from YOUR OWN PlayStation 2 disc of
+  The Punisher, USA (SLUS-20864). A clean image is 1,990,492,160 bytes, CRC32 778C9170. Don't patch it: uncensored
+  and widescreen are already built in.
+- The first start builds the game from your disc (10 to 20 minutes, once). Then it starts the game.
+- Your saves, settings and logs are in the "recompdata" folder beside TeKComps Punisher.exe.
+  With RecompLauncher they are in its library folder (its "Open Logs Folder" button opens the logs).
+
+
+2. THE F1 MENU (ALL THE SETTINGS)
+---------------------------------
+- Press F1 any time in the game. On a controller: press Back + Start together.
+- The game pauses while the menu is open. F1, Esc or the controller's B closes it.
+- Pages: Display, Performance, Graphics, Controls, Audio, Gameplay, Achievements, About.
+- Every setting has a line under it that says what it does.
+- A change is saved right away. If "restart to apply" shows next to it, it's used from the next start: close the
+  game and start it again.
+- The same settings are also in a window before the game starts: start TeKComps Punisher.exe with --settings.
+- The settings file is recompdata\game\settings.toml (you don't need to edit it).
+- A small "F1  Settings" sign shows at the bottom right a few seconds after each start, as a reminder.
+
+
+3. WHY YOUR SETTINGS ARE SET THE WAY THEY ARE
+---------------------------------------------
+At the first start the game shows "Your graphics card" (AMD, NVIDIA or Intel; the card in your PC is already
+picked). It sets the graphics settings that work best on that kind of card:
+
+  AMD     Direct3D 11, Copy picture path, 3x resolution, HD textures ON. Tested on a Radeon RX 9070 XT.
+  NVIDIA  Direct3D 11, Copy picture path, 3x resolution, HD textures OFF. On NVIDIA cards the HD textures break most
+          textures and drop the frame rate (a known bug we're working on), so they start off.
+  Intel   Direct3D 11, Copy picture path, 2x resolution, HD textures on.
+
+- NVIDIA + HD textures is NOT fixed yet, only avoided: that's why HD starts off on NVIDIA. If you picked your
+  settings before v1.0.7, nothing changes for you automatically: turn HD textures off yourself (F1 > Graphics).
+  Want to help? Turn HD on with Graphics API: Direct3D 11 and say on GitHub (issue #3) if the textures look right.
+- These settings are used from the NEXT start (the screen says so). The start where you pick still uses what you
+  had before.
+- "Keep my settings" changes nothing.
+- FSR 4, frame generation and Anti-Lag 2 are AMD-only: F1 greys them out on other cards and says why.
+- If you change graphics cards, the screen shows again.
+- Updating TeKComps keeps your saves and settings.
+
+
+4. CHANGING SETTINGS, AND WHAT CAN HAPPEN
+-----------------------------------------
+You can change everything in F1. What the main graphics settings do (F1 > Graphics):
+
+  Safe mode           The simplest graphics: Direct3D 11, Copy, 2x, no HD textures, no extras. USE THIS FIRST when
+                      the picture looks broken or the game crashes. Your other settings are kept; turn it off to use
+                      them again. Restart after turning it on or off.
+  HD textures         Sharp HD fonts, HUD and textures. Off = the game's own textures (with PC key prompts).
+                      NVIDIA: keep it OFF for now (it breaks textures). Restart to apply.
+  HD level textures   Also the sharper walls, signs and floors. Costs more graphics memory. Restart to apply.
+  Internal resolution How sharp the 3-D is (2x to 8x). Higher = sharper but harder on your graphics card. If the game
+                      gets slow, lower it. For 6x and 8x set Picture path to Direct.
+  Picture path        Copy = tested the longest. Direct = less work and less lag, newer. If the picture glitches on
+                      Direct, go back to Copy.
+  Graphics API        Direct3D 11 or Vulkan. Both look the same. If one has problems on your PC, try the other.
+  Picture output      Vulkan output = needed for AMD FSR 4 and frame generation (AMD only).
+  Low latency         The game answers your mouse and keys sooner. Leave it on unless the picture stutters.
+
+What can happen when you change settings:
+- A higher resolution, HD textures or extras can lower the frame rate on a weaker graphics card.
+- A setting that doesn't suit your card can glitch the picture or crash the game. Fix: F1 > Graphics > Safe mode,
+  restart, then change one setting at a time to find the one that causes it.
+- If the game crashes, the next start offers Safe mode by itself. Say Yes.
+
+
+5. IF SOMETHING GOES WRONG: DO THIS BEFORE YOU REPORT
+-----------------------------------------------------
+  [ ] Your disc image is clean and made from your own USA disc (see part 1).
+  [ ] Your graphics driver is up to date (NVIDIA 621.01 to 621.11 have known picture problems: update).
+  [ ] Broken textures or a slow game on NVIDIA: F1 > Graphics > HD textures OFF, restart.
+  [ ] Broken picture or crashes on any card: F1 > Graphics > Safe mode ON, restart.
+  [ ] Turn off overlays that hook into games (recording or FPS overlays) and try again.
+
+Still a problem? Report it with:
+  - what you did and what happened, a screenshot if it's a picture problem;
+  - your newest game log from recompdata\logs (game-<date>-<time>.log), and crash-<date-time>.txt if there is one;
+  - which of the steps above you tried.
+Where: GitHub (https://github.com/TeKComps/TeKComps-Punisher/issues) or the RecompLauncher report button.
+
+Official downloads are only on GitHub (TeKComps/TeKComps-Punisher) and the RecompLauncher store.

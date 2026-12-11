@@ -23,6 +23,11 @@ body:
         2. **Wrong disc:** only the USA release works (SLUS-20864). European, Russian and other versions don't.
         3. **"Stuck on the loading screen":** the first start takes up to a minute, then the intro plays. Wait for it.
         4. **An old version:** update to the newest release first; many problems are already fixed there.
+        5. **Broken picture, crashes or a slow game:** press **F1** in the game (controller: Back + Start) >
+           **Graphics** > **Safe mode ON**, then restart. On **NVIDIA**: F1 > Graphics > **HD textures OFF**, then restart
+           (they break textures on NVIDIA for now). After a crash the next start offers Safe mode: say Yes.
+        6. **Read `HOW TO PLAY - settings and F1.txt`** in your TeKComps folder: why your settings are set the way they
+           are, how to change them and what can happen. **Reports that skip these steps will be ignored.**
   - type: textarea
     id: what
     attributes:
@@ -39,11 +44,18 @@ body:
         1. New game, Crackhouse
         2. Grab the first thug
         3. ...
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try? (Safe mode, HD textures off, other settings)
+      description: Say what changed when you tried them, e.g. "Safe mode fixes it", "HD textures off fixes it", "no change".
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
       label: TeKComps Punisher version
-      placeholder: v1.0.5
+      placeholder: v1.0.7
     validations:
       required: true
   - type: input
@@ -87,4 +99,6 @@ body:
         - label: I'm on the newest release, and my disc image is the USA release (SLUS-20864), made from my own disc and not patched.
           required: true
         - label: If setup or the game showed a message, I read it and tried what it says.
+          required: true
+        - label: I read "HOW TO PLAY - settings and F1.txt" and tried Safe mode (and HD textures off on NVIDIA) before reporting.
           required: true

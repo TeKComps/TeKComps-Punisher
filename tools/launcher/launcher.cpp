@@ -511,7 +511,9 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
                     L"from your disc on your graphics card. It downloads Real-ESRGAN (45 MB) and texconv (1 MB) from "
                     L"github.com, checked by their SHA-256, and adds about 6 minutes on a fast graphics card (longer on slower ones), only this once.\n\n"
                     L"No: the game is built without them (the PC key pictures and HD fonts are made either way). "
-                    L"To add them later, hold Shift while starting TeKComps Punisher.",
+                    L"To add them later, hold Shift while starting TeKComps Punisher.\n\n"
+                    L"NVIDIA graphics cards: HD textures break most textures there for now, so the game starts with "
+                    L"them off on NVIDIA. You can still make them now and try them later in F1 > Graphics.",
                     kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES)
         args.push_back(L"--hud");
     std::wstring message;
@@ -520,10 +522,25 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
         MessageBoxW(nullptr, message.c_str(), kTitle, MB_OK | MB_ICONWARNING);
         return false;
     }
-    MessageBoxW(nullptr, (L"The Punisher is ready.\n\nYour saves and settings are in " + g_data +
-                          L"\nIn the game, F1 opens the settings. To build the game again, hold Shift while "
-                          L"starting TeKComps Punisher.").c_str(),
+    // v1.0.7 (TeK, Dec 10: "MAKE SURE USERS CANT MISS IT"): the settings, F1 and what to do before reporting, here and
+    // in the player guide, which opens when this box is closed (only after a build)
+    MessageBoxW(nullptr, (L"The Punisher is ready.\n\n"
+                          L"SETTINGS: press F1 in the game (controller: Back + Start). The game pauses; every setting says "
+                          L"what it does, and \"restart to apply\" means it's used from the next start.\n\n"
+                          L"At the first start the game asks for your graphics card and sets what works best on it, used "
+                          L"from the next start. NVIDIA: HD textures start OFF (they break textures on NVIDIA for now).\n\n"
+                          L"IF SOMETHING GOES WRONG, before reporting: broken picture or crashes = F1 > Graphics > Safe mode, "
+                          L"then restart. Broken textures on NVIDIA = F1 > Graphics > HD textures off, then restart.\n\n"
+                          L"Everything is in \"HOW TO PLAY - settings and F1.txt\" (it opens now).\n\n"
+                          L"Your saves and settings are in " + g_data +
+                          L"\nTo build the game again, hold Shift while starting TeKComps Punisher.").c_str(),
                 kTitle, MB_OK | MB_ICONINFORMATION);
+    {
+        const std::wstring guide = g_install + L"\\HOW TO PLAY - settings and F1.txt";
+        wchar_t quiet[8];
+        if (GetFileAttributesW(guide.c_str()) != INVALID_FILE_ATTRIBUTES && !GetEnvironmentVariableW(L"TEK_TEST_BUG_REPORT_URL", quiet, 8))
+            ShellExecuteW(nullptr, L"open", guide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
     return true;
 }
 
@@ -934,11 +951,13 @@ static void offerBugReport(DWORD code)
     wchar_t env[8];
     if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", env, 8) && env[0] == L'1')
         return;
-    wchar_t msg[640];
-    swprintf(msg, 640, L"The Punisher closed because of an error (code 0x%08lX).\n\nReport it on GitHub? Yes opens a bug "
+    wchar_t msg[1024];
+    swprintf(msg, 1024, L"The Punisher closed because of an error (code 0x%08lX).\n\nReport it on GitHub? Yes opens a bug "
                        L"report form in your browser with your version, Windows, CPU and graphics card already filled "
                        L"in, and your logs folder with the newest game log selected: drag that log into the form. "
-                       L"Nothing is sent until you press Submit on GitHub (a free GitHub account is needed).",
+                       L"Nothing is sent until you press Submit on GitHub (a free GitHub account is needed).\n\n"
+                       L"Before you report: start again and try Safe mode (offered at the next start, or F1 > Graphics), "
+                       L"and on NVIDIA turn HD textures off. See \"HOW TO PLAY - settings and F1.txt\".",
              (unsigned long)code);
     // TEK_TEST_BUG_REPORT_URL=<file>: no box, the link is written to that file (tests)
     wchar_t testFile[1024];
@@ -1102,7 +1121,8 @@ static int play(const std::vector<std::wstring> &args)
             const std::wstring msg = L"Last time, The Punisher closed because of an error" + (code.empty() ? L"" : L" (code " + code + L")") +
                                      L".\n\nStart in Safe mode this time? Safe mode uses the simplest graphics: Direct3D 11, "
                                      L"2x resolution, no HD textures, no extra effects. Only for this start: your settings "
-                                     L"don't change.\n\nYes: Safe mode. No: start as normal.";
+                                     L"don't change. To keep it on, turn on Safe mode in F1 > Graphics.\n\nYes: Safe mode. "
+                                     L"No: start as normal.";
             const bool yes = quiet ? _wcsicmp(answer, L"no") != 0
                                    : MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES;
             if (yes)
@@ -1138,11 +1158,14 @@ static int play(const std::vector<std::wstring> &args)
                                FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE)
         {
-            wchar_t line[160];
+            wchar_t line[200];
             const ULONGLONG s = (GetTickCount64() - startedAt) / 1000ull;
-            swprintf(line, 160, L"\r\n[launcher] the game ended after %llu min %llu s, exit code %lu (0x%08lX)%ls\r\n",
+            // v1.0.7: 0xE0EE0001 = the game's code stopped on an error (tek_pc::kGameStoppedExitCode; was exit 0)
+            swprintf(line, 200, L"\r\n[launcher] the game ended after %llu min %llu s, exit code %lu (0x%08lX)%ls\r\n",
                      s / 60ull, s % 60ull, (unsigned long)code, (unsigned long)code,
-                     code == 0 ? L": closed normally" : (code >= 0xC0000000u ? L": CRASHED (a Windows error code)" : L""));
+                     code == 0 ? L": closed normally"
+                     : code == 0xE0EE0001u ? L": CRASHED (the game stopped on an error: see logs\\crash-*.txt)"
+                     : (code >= 0xC0000000u ? L": CRASHED (a Windows error code)" : L""));
             writeUtf8(f, line);
             CloseHandle(f);
         }

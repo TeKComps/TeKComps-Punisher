@@ -330,7 +330,8 @@ int main(int argc, char *argv[])
 #endif
         std::cout.flush();
         std::cerr.flush();
-        std::_Exit(0);
+        // v1.0.7: the game's code stopped on an error = a crash for the launcher (Safe mode offer, bug report)
+        std::_Exit(tek_pc::gameStopped() ? static_cast<int>(tek_pc::kGameStoppedExitCode) : 0);
     }
     catch (const std::exception &e)
     {

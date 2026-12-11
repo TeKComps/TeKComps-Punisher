@@ -337,6 +337,9 @@ public:
     [[noreturn]] void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
     [[nodiscard]] bool hasInvocation(GuestInvocationKind kind, uint64_t tag) const;
     [[nodiscard]] uint32_t invocationStackTop();
+    // TeKComps v1.0.7 (Dec 10): a thread that goes dormant (ends, is deleted or terminated) gives its callback stacks
+    // back, so a long play session doesn't run out of the 14 (report 196630: "EE invocation stack space exhausted").
+    void releaseInvocationStacks(int threadId);
 
     int addIrqHandler(bool dmac,
                       uint32_t cause,
@@ -492,6 +495,9 @@ private:
     uint32_t m_presentDueVblanks = 0;
     std::vector<uint64_t> m_vsyncHandlerSeqs;
     std::unordered_map<uint64_t, uint32_t> m_invocationStackTops;
+    std::vector<uint32_t> m_freeInvocationStacks; // given back by dormant threads, used before reserving new ones
+    uint32_t m_invocationStacksReserved = 0;
+    uint64_t m_invocationStacksReused = 0;
     std::atomic<uint64_t> m_nextDeadlineCycle{0};
 
     mutable std::mutex m_snapshotMutex;

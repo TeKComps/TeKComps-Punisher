@@ -29,4 +29,12 @@ namespace tek_pc
     void logStartupCheck();          // once, after the settings are loaded
     void installCrashCatcher();      // once, at the very start
     void writeCrashDump(void *exceptionPointers); // EXCEPTION_POINTERS *, from the unhandled-exception filter
+
+    // v1.0.7 (Dec 10): the game's code stopped on an error (an exception out of the game thread, not a Windows crash).
+    // Before, the window just closed with exit code 0 and the launcher said "closed normally" (report 196630). Now:
+    // crash-<time>.txt with the error, and the game exits with kGameStoppedExitCode, which the launcher counts as a
+    // crash (Safe mode offer, bug report).
+    constexpr unsigned kGameStoppedExitCode = 0xE0EE0001u;
+    void noteGameStopped(const char *what);
+    bool gameStopped();
 }

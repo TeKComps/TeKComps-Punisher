@@ -632,6 +632,42 @@ namespace tek_pc
             std::fprintf(stderr, "[crash] the minidump could not be written (Windows error %lu)\n", GetLastError());
         std::fflush(stderr);
     }
+
+    static std::atomic<bool> g_gameStopped{false};
+
+    void noteGameStopped(const char *what)
+    {
+        if (g_gameStopped.exchange(true))
+            return;
+        std::fprintf(stderr, "[crash] the game stopped on an error: %s\n", what ? what : "unknown");
+        if (!g_crashDir[0])
+        {
+            std::fflush(stderr);
+            return;
+        }
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t txt[33000];
+        swprintf(txt, 33000, L"%ls\\crash-%04u-%02u-%02u-%02u%02u%02u.txt", g_crashDir, t.wYear, t.wMonth, t.wDay, t.wHour,
+                 t.wMinute, t.wSecond);
+        HANDLE tf = CreateFileW(txt, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (tf != INVALID_HANDLE_VALUE)
+        {
+            char buf[2048];
+            const int n = std::snprintf(buf, sizeof(buf),
+                                        "TeKComps Punisher stopped, %s\r\n%04u-%02u-%02u %02u:%02u:%02u\r\nthe game stopped on an error: "
+                                        "%s\r\ngraphics: %s\r\nminidump: none (not a Windows crash; the game log has what led up to it)\r\n",
+                                        tek_version::kVersion, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+                                        what ? what : "unknown", gpuLine(mainGpu()).c_str());
+            DWORD w = 0;
+            WriteFile(tf, buf, static_cast<DWORD>(n > 0 ? n : 0), &w, nullptr);
+            CloseHandle(tf);
+            std::fprintf(stderr, "[crash] crash note written: %s\n", narrow(txt).c_str());
+        }
+        std::fflush(stderr);
+    }
+
+    bool gameStopped() { return g_gameStopped.load(); }
 }
 
 #else // not Windows: nothing to check
@@ -648,6 +684,9 @@ namespace tek_pc
     void logStartupCheck() {}
     void installCrashCatcher() {}
     void writeCrashDump(void *) {}
+    static bool g_gameStopped = false;
+    void noteGameStopped(const char *) { g_gameStopped = true; }
+    bool gameStopped() { return g_gameStopped; }
 }
 
 #endif

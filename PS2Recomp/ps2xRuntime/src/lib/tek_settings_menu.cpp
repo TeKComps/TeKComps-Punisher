@@ -751,6 +751,30 @@ namespace tek_settings_menu
 
         void pageGraphics()
         {
+            // v1.0.7 (TeK, Dec 10: "EXPLAIN WHY THE SETTINGS ARE SET AND HOW THEY CAN CHANGE AND WHAT CAN HAPPEN")
+            {
+                const float s = uiScale();
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, kCard);
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 13.0f * s);
+                ImGui::BeginChild("gfxwhy", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+                ImGui::PushFont(g_semibold, 19.0f * s);
+                ImGui::TextUnformatted("Why these settings, and what changing them does");
+                ImGui::PopFont();
+                ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+                ImGui::TextWrapped("They were set for your kind of graphics card at the first start (the \"Your graphics card\" "
+                                   "screen): what was tested to work on it. AMD: tested on a Radeon RX 9070 XT. NVIDIA and Intel: "
+                                   "the safest settings (Direct3D 11, Copy, 3x or 2x), and on NVIDIA HD textures are OFF for now "
+                                   "because they break most textures there.");
+                ImGui::TextWrapped("Change any of them below. Most are used from the next start (\"restart to apply\" shows after a change). If the picture "
+                                   "breaks, the game crashes or runs slowly after a change: turn Safe mode on (or the setting "
+                                   "back), then restart. Higher resolution and HD textures cost more of your graphics card. "
+                                   "Your settings are kept when you update.");
+                ImGui::PopStyleColor();
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor();
+                ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+            }
             beginRows();
             row("Graphics API", "PCSX2's renderer on Direct3D 11 or Vulkan (both look and run the same here).",
                 g_now.backend != g_start.backend);
@@ -782,7 +806,8 @@ namespace tek_settings_menu
                     saveValue("graphics", "internal_resolution", std::to_string(g_now.resolution));
             }
 
-            row("HD textures", "Redrawn sharp fonts and HUD. Off: the game's own textures (with the PC key prompts). Next start.",
+            row("HD textures", "Redrawn sharp fonts and HUD. Off: the game's own textures (with the PC key prompts). Next start. "
+                         "NVIDIA cards: known to break textures for now, keep it off.",
                 g_now.hdTextures != g_start.hdTextures);
             if (toggle("##hdtex", &g_now.hdTextures))
                 saveValue("graphics", "hd_textures", g_now.hdTextures ? "true" : "false");
@@ -1439,7 +1464,9 @@ namespace tek_settings_menu
                     std::string found = "Found on this PC: " + (gpu.name.empty() ? std::string("an unknown graphics card") : gpu.name) +
                                         (gpu.driver.empty() ? "" : " (driver " + gpu.driver + ")") +
                                         ". Pick your graphics card and the game is set up with the settings that work best "
-                                        "on that kind of card. You can change every setting any time in F1 > Graphics.";
+                                        "on that kind of card. You can change every setting any time in F1 > Graphics (controller: Back + "
+                                        "Start). If the picture breaks or the game crashes, turn on Safe mode there. All of it is "
+                                        "explained in HOW TO PLAY - settings and F1.txt beside the game.";
                     ImGui::PushStyleColor(ImGuiCol_Text, kDim);
                     ImGui::PushTextWrapPos(0.0f);
                     ImGui::TextUnformatted(found.c_str());
@@ -1673,6 +1700,11 @@ namespace tek_settings_menu
             ImGui::TextUnformatted("PC version by TeK, built with Claude");
             ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
             ImGui::Text("Version %s", tek_version::kVersion);
+            ImGui::PopStyleColor();
+            // v1.0.7 (TeK, Dec 10): where the real one comes from
+            ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            ImGui::TextUnformatted("Made by TeKComps. Official downloads only from GitHub (TeKComps/TeKComps-Punisher)");
+            ImGui::TextUnformatted("and the RecompLauncher store.");
             ImGui::PopStyleColor();
             ImGui::EndGroup();
             ImGui::EndChild();
@@ -2313,20 +2345,16 @@ namespace tek_settings_menu
         // show; < 0 = no movie or not yet.
         bool g_skipSaid = false;
 
-        void drawSkipHint()
+        // a small pill at the bottom right: a key cap and a word; fades in, stays kStay s, fades out (t = seconds since
+        // it may show). pad = the round green cap of the controller's A.
+        void drawKeyPill(double t, double kStay, const char *key, const char *label, bool pad)
         {
-            if (g_skipAge < 0.0)
-                return;
-            constexpr double kIn = 0.4, kStay = 4.0, kOut = 0.6;
-            const double t = g_skipAge;
-            if (t > kIn + kStay + kOut)
+            constexpr double kIn = 0.4, kOut = 0.6;
+            if (t < 0.0 || t > kIn + kStay + kOut)
                 return;
             const float alpha = static_cast<float>(std::clamp(t < kIn ? t / kIn : t > kIn + kStay ? 1.0 - (t - kIn - kStay) / kOut : 1.0, 0.0, 1.0));
             const ImGuiIO &io = ImGui::GetIO();
             const float s = uiScale();
-            const bool pad = IsGamepadAvailable(0);
-            const char *key = pad ? "A" : "Enter";
-            const char *label = "Skip";
             const float keySize = 17.0f * s, labelSize = 18.0f * s;
             const ImVec2 keyText = g_semibold->CalcTextSizeA(keySize, FLT_MAX, 0.0f, key);
             const ImVec2 labelText = g_regular->CalcTextSizeA(labelSize, FLT_MAX, 0.0f, label);
@@ -2356,6 +2384,37 @@ namespace tek_settings_menu
                         col(pad ? kText : rgb(0x14, 0x15, 0x19), alpha), key);
             dl->AddText(g_regular, labelSize, ImVec2(cx + capW + gap, y + (h - labelText.y) * 0.5f), col(kText, alpha), label);
         }
+
+        void drawSkipHint()
+        {
+            const bool pad = IsGamepadAvailable(0);
+            drawKeyPill(g_skipAge, 4.0, pad ? "A" : "Enter", "Skip", pad);
+        }
+
+        // v1.0.7 (TeK, Dec 10: "PUT IT EVERY WHERE U CAN FOR USERS HOW TO DO IT AND HOW THE F1 WORKS"): once each start,
+        // when the game is first running without a movie or a choice screen (10 s after the first frame at the
+        // earliest), "F1  Settings" fades in at the bottom right for 7 s. Gone for that start once the menu was opened.
+        double g_f1HintStart = -1.0;
+        bool g_f1HintDone = false;
+        double f1HintAge()
+        {
+            if (g_f1HintDone || g_f1HintStart < 0.0)
+                return -1.0;
+            const double age = GetTime() - g_f1HintStart;
+            if (age > 8.5 || g_open)
+            {
+                g_f1HintDone = true;
+                return -1.0;
+            }
+            return age;
+        }
+        void drawF1Hint()
+        {
+            const double age = f1HintAge();
+            if (age < 0.0)
+                return;
+            drawKeyPill(age, 7.0, "F1", IsGamepadAvailable(0) ? "Settings  (controller: Back + Start)" : "Settings", false);
+        }
     }
 
     bool toastWanted()
@@ -2364,7 +2423,15 @@ namespace tek_settings_menu
             return false;
         double movieIn = 0.0;
         bool intro = false;
-        g_skipAge = tek_movies::gameMoviePlaying(movieIn, intro) ? movieIn - (intro ? 3.0 : 1.0) : -1.0;
+        const bool moviePlaying = tek_movies::gameMoviePlaying(movieIn, intro);
+        g_skipAge = moviePlaying ? movieIn - (intro ? 3.0 : 1.0) : -1.0;
+        if (!g_f1HintDone && g_f1HintStart < 0.0 && !moviePlaying && !g_open && !choiceNeeded() && g_firstFrame >= 0.0 &&
+            GetTime() - g_firstFrame >= 10.0)
+        {
+            g_f1HintStart = GetTime();
+            std::fprintf(stderr, "[menu] F1 hint shown (%.0f s after the first frame)\n", g_f1HintStart - g_firstFrame);
+        }
+        const bool f1Hint = f1HintAge() >= 0.0;
         if (g_skipAge >= 0.0 && !g_skipSaid)
         {
             g_skipSaid = true;
@@ -2373,7 +2440,7 @@ namespace tek_settings_menu
         const bool toast = tek_achievements::toastNow(g_toastIndex, g_toastAge);
         if (!toast)
             g_toastIndex = -1;
-        if (!toast && (g_skipAge < 0.0 || g_skipAge > 5.0))
+        if (!toast && !f1Hint && (g_skipAge < 0.0 || g_skipAge > 5.0))
             return false;
         // direct present: PCSX2's picture covers raylib's drawing (the window title says it instead, ps2_runtime.cpp)
         return !tek_direct::active();
@@ -2384,6 +2451,7 @@ namespace tek_settings_menu
         if (!g_ready)
             return;
         drawSkipHint();
+        drawF1Hint();
         if (g_toastIndex < 0)
             return;
         const std::vector<tek_achievements::Entry> all = tek_achievements::list();

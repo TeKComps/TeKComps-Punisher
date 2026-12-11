@@ -1508,16 +1508,69 @@ uint32_t EeScheduler::invocationStackTop()
     {
         return existing->second;
     }
+    // TEK_TEST_CALLBACK_STACKS=<max>[,noreuse] (tests): at most <max> stacks, so a short run shows the reuse; with
+    // ",noreuse" none are given back = the v1.0.6 crash on purpose (tests of the crash note and exit code)
+    static const auto testLimit = []() -> std::pair<uint32_t, bool>
+    {
+        const char *v = std::getenv("TEK_TEST_CALLBACK_STACKS");
+        if (!v || !*v)
+            return {0u, false};
+        const uint32_t n = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+        const bool noReuse = std::strstr(v, "noreuse") != nullptr;
+        std::cerr << "[ee] TEST: at most " << n << " callback stacks" << (noReuse ? ", none given back" : "")
+                  << " (TEK_TEST_CALLBACK_STACKS)" << std::endl;
+        return {n, noReuse};
+    }();
+    if (testLimit.second)
+    {
+        m_freeInvocationStacks.clear();
+    }
+    // v1.0.7: a stack a dormant thread gave back first (releaseInvocationStacks); before, each new thread took a new
+    // one for good and a long session ran out after 14 (the game stopped at a level load, report 196630)
+    if (!m_freeInvocationStacks.empty())
+    {
+        const uint32_t reused = m_freeInvocationStacks.back();
+        m_freeInvocationStacks.pop_back();
+        m_invocationStackTops.emplace(key, reused);
+        if (++m_invocationStacksReused <= 3u || (m_invocationStacksReused % 100u) == 0u)
+        {
+            std::cerr << "[ee] callback stack reused for thread " << owner->id << " depth " << depth << " at 0x" << std::hex
+                      << reused << std::dec << " (" << m_invocationStackTops.size() << " in use, " << m_invocationStacksReserved
+                      << " made, reused " << m_invocationStacksReused << " times)" << std::endl;
+        }
+        return reused;
+    }
     constexpr uint32_t kInvocationStackSize = 0x4000u; // in kernel RAM (0x48000-0x80000), 14 of them
-    const uint32_t top = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
+    const uint32_t top = (testLimit.first != 0u && m_invocationStacksReserved >= testLimit.first)
+                             ? 0u
+                             : m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
     if (top == 0u)
     {
-        throw std::runtime_error("EE invocation stack space exhausted");
+        throw std::runtime_error("EE invocation stack space exhausted (" + std::to_string(m_invocationStackTops.size()) +
+                                 " callback stacks in use at once)");
     }
+    ++m_invocationStacksReserved;
     m_invocationStackTops.emplace(key, top);
-    std::cerr << "[ee] callback stack " << m_invocationStackTops.size() << " for thread " << owner->id << " depth " << depth
-              << " at 0x" << std::hex << top << std::dec << std::endl;
+    std::cerr << "[ee] callback stack " << m_invocationStacksReserved << " for thread " << owner->id << " depth " << depth
+              << " at 0x" << std::hex << top << std::dec << " (" << m_invocationStackTops.size() << " in use)" << std::endl;
     return top;
+}
+
+void EeScheduler::releaseInvocationStacks(int threadId)
+{
+    const uint32_t id = static_cast<uint32_t>(threadId);
+    for (auto it = m_invocationStackTops.begin(); it != m_invocationStackTops.end();)
+    {
+        if (static_cast<uint32_t>(it->first >> 32u) == id)
+        {
+            m_freeInvocationStacks.push_back(it->second);
+            it = m_invocationStackTops.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 int EeScheduler::addIrqHandler(bool dmac,
@@ -2024,6 +2077,7 @@ void EeScheduler::makeDormant(GuestThread &item)
     item.suspendCount = 0;
     item.wakeupCount = 0;
     item.invocations.clear();
+    releaseInvocationStacks(item.id); // v1.0.7: no callback runs on them any more
 }
 
 void EeScheduler::removeFromWaitObject(GuestThread &item)

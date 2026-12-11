@@ -4,6 +4,24 @@ An unofficial PC recompilation of The Punisher (PlayStation 2, 2005), USA releas
 Unofficial fan project, not affiliated with or endorsed by Marvel, Disney, THQ, Volition or Sony.
 **Contains no game files, code or BIOS.** You need your own copy of the game.
 
+## ⚠️ READ THIS FIRST: the settings (F1), and what to do before you report a problem
+
+The full guide is **`HOW TO PLAY - settings and F1.txt`** in this folder (it also opens after the first setup).
+
+- **Settings: press F1 in the game** (controller: **Back + Start**). The game pauses. Every setting says what it does;
+  **"restart to apply"** means it's used from the next start.
+- **Why your settings are what they are:** at the first start the game asks for your graphics card (AMD, NVIDIA or
+  Intel) and sets what works best on it, **from the next start**. AMD: tested (Radeon RX 9070 XT). NVIDIA and Intel:
+  the safest settings. **NVIDIA: HD textures start OFF**, because on NVIDIA cards they break most textures for now.
+- **Changing them:** anything can be changed in F1. Higher resolution, HD textures and extras cost more of your
+  graphics card; a setting that doesn't suit your card can glitch the picture or crash the game.
+- **Something wrong? Do this BEFORE you report:**
+  1. Broken picture or crashes: **F1 > Graphics > Safe mode ON**, restart. (After a crash the next start offers it.)
+  2. Broken textures or a slow game on NVIDIA: **F1 > Graphics > HD textures OFF**, restart.
+  3. Update your graphics driver; use a clean disc image from your own USA disc.
+  4. Still wrong: report it with your newest game log (`recompdata\logs`) and say what you tried.
+  **Reports that skip these steps will be ignored.**
+
 ## How to play (Windows 10 or 11, 64-bit)
 
 1. Unzip this folder anywhere you can write to (not Program Files).
@@ -22,10 +40,11 @@ Unofficial fan project, not affiliated with or endorsed by Marvel, Disney, THQ, 
 
 ## In the game
 
-- **F1**: settings (picture, sound, keys, HD on or off). **F12**: screenshot. **Esc**: back (it no longer quits).
+- **F1** (controller: Back + Start): settings (picture, sound, keys, HD on or off, Safe mode). **F12**: screenshot.
+  **Esc**: back (it no longer quits). A small "F1 Settings" sign shows a few seconds after each start.
 - Keyboard and mouse or any controller; the on-screen button pictures follow what you used last.
-- HD textures and HD fonts are on by default; F1 > Graphics turns them off for the original look. The intro always
-  plays to the end (it can't be skipped).
+- HD textures and HD fonts are on by default (off on NVIDIA for now); F1 > Graphics turns them on or off. The intro can
+  be skipped after its first 3 seconds (Enter / A / Start).
 
 Everything is written inside this folder (`recompdata\`), or in the folder RecompLauncher gives
 (`RECOMPLAUNCHER_DATA`). Nothing goes into AppData, Documents or the registry, and no admin rights are needed.

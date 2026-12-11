@@ -1,5 +1,6 @@
 #include "runtime/tek_trace.h"
 #include "runtime/tek_microvu.h"
+#include "runtime/tek_pc_check.h"
 #include "runtime/ps2_host_profile.h"
 #include "runtime/ps2_host_settings.h"
 #include "runtime/ps2_pad_rumble.h"
@@ -3361,10 +3362,12 @@ void PS2Runtime::run()
         catch (const std::exception &e)
         {
             std::cerr << "Error during program execution: " << e.what() << std::endl;
+            tek_pc::noteGameStopped(e.what()); // v1.0.7: a crash note + a crash exit code (was exit 0)
         }
         catch (...)
         {
             std::cerr << "Error during program execution: unknown exception" << std::endl;
+            tek_pc::noteGameStopped("unknown exception");
         }
         gameThreadFinished.store(true, std::memory_order_release); });
 

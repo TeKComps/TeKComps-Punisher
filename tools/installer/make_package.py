@@ -74,6 +74,9 @@ def main():
     # v1.0.6: the graphics card presets the launcher offers at the first start (only tested ones are offered)
     copy(S('tools', 'launcher', 'gpu-presets.txt'), T('gpu-presets.txt'))
     copy(S('tools', 'installer', 'package-README.md'), T('README.md'))
+    # v1.0.7 (TeK, Dec 10: "PUT IT EVERY WHERE U CAN FOR USERS HOW TO DO IT AND HOW THE F1 WORKS"): the player guide,
+    # beside the launcher (it opens it after the first build) and beside the game
+    copy(S('tools', 'installer', 'HOW TO PLAY - settings and F1.txt'), T('HOW TO PLAY - settings and F1.txt'))
     copy(S('licenses', 'GPL-3.0.txt'), T('LICENSE.txt'))
     copy(S('NOTICES.md'), T('NOTICES.md'))
     shutil.copytree(S('licenses'), T('licenses'))
@@ -96,6 +99,7 @@ def main():
     # compiling stutter on the first start (gs_gpu_pcsx2bridge.cpp copies them into pcsx2-data\cache once)
     shutil.copytree(S('assets', 'shader-seed'), os.path.join(eng, 'pcsx2-gs-bridge', 'shader-seed'))
     copy(S('NOTICES.md'), os.path.join(eng, 'LICENSES AND CREDITS.md'))
+    copy(S('tools', 'installer', 'HOW TO PLAY - settings and F1.txt'), os.path.join(eng, 'HOW TO PLAY - settings and F1.txt'))
     bad = 0
     n = 0
     for line in open(S('tools', 'rebuild', 'engine-files.sha256'), encoding='utf-8'):

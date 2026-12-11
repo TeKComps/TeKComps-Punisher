@@ -28,16 +28,57 @@ credits and share your source too.
 > A clean image is **1,990,492,160 bytes**, CRC32 **778C9170**. Uncensored and widescreen are already built in:
 > no patches needed. If setup says your game program "is different", your image is the problem, not TeKComps.
 
-[How to play](#how-to-play) · [How it works](#how-it-works) · [PS2 vs TeKComps](#ps2-vs-tekcomps) ·
+<a id="read-this-first"></a>
+
+## ⚠️ READ THIS FIRST: the settings (F1), and what to do before you report a problem
+
+> [!IMPORTANT]
+> **Settings: press F1 in the game** (controller: **Back + Start**). The game pauses. Every setting says what it does;
+> **"restart to apply"** means it's used from the next start. A small "F1 Settings" sign reminds you after each start.
+>
+> **Why your settings are what they are:** at the first start the game asks for your graphics card (AMD, NVIDIA or
+> Intel; yours is already picked) and sets what works best on that kind of card, **from the next start**.
+>
+> | Card | What it sets | Why |
+> |---|---|---|
+> | AMD | Direct3D 11, Copy, 3x, HD textures **on** | tested on a Radeon RX 9070 XT |
+> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA cards the HD textures break most textures and drop the frame rate (a known bug, being fixed) |
+> | Intel | Direct3D 11, Copy, 2x, HD textures on | the safest settings; not played on a real Intel card yet |
+>
+> **Changing them:** everything can be changed in F1 > Graphics. Higher resolution, HD textures and extras cost more
+> of your graphics card (lower frame rate on weaker cards); a setting that doesn't suit your card can glitch the
+> picture or crash the game. FSR 4, frame generation and Anti-Lag 2 are AMD-only.
+>
+> **Something wrong? Do this BEFORE you report:**
+> 1. Broken picture or crashes: **F1 > Graphics > Safe mode ON**, restart. (After a crash the next start offers it: say Yes.)
+> 2. Broken textures or a slow game on NVIDIA: **F1 > Graphics > HD textures OFF**, restart.
+> 3. Update your graphics driver, close recording/FPS overlays, use a clean disc image from your own USA disc.
+> 4. Still wrong: [report it](#reporting-a-bug) with your newest game log and **say which of these you tried**.
+>
+> **Reports that skip these steps will be ignored.** Everything in one page: `HOW TO PLAY - settings and F1.txt`
+> in the download (it also opens after the first setup).
+
+[Read this first](#read-this-first) · [How to play](#how-to-play) · [How it works](#how-it-works) · [PS2 vs TeKComps](#ps2-vs-tekcomps) ·
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
-> **v1.0.6 makes the game safer on every graphics card, NVIDIA and Intel too:** a Safe mode offer after a crash,
+> **v1.0.7 fixes a crash after about 15 minutes of play** (at a level load, on every graphics card: the game ran out
+> of memory for its threads), **counts a game that stops on an error as a crash** (crash note, Safe mode offer;
+> before it said "closed normally"), **starts NVIDIA cards with HD textures off** (they break textures there for
+> now), and **explains every setting in the game, the setup and a new guide** (see Read this first above)
+> ([what's new and what was tested](../../releases/tag/v1.0.7)).
+>
+> **Honestly:** the crash fix was tested in runs of up to 4 minutes, not a full 15-minute session; if it still
+> crashes for you, the crash note and your log will show why. **NVIDIA + HD textures is NOT fixed, only avoided**
+> (HD starts off on NVIDIA). If you picked your settings before v1.0.7, turn HD textures off yourself in F1 >
+> Graphics. NVIDIA players: HD on with **Graphics API: Direct3D 11** and telling us in [#3](../../issues/3) whether
+> the textures are right would help find the real fix.
+>
+> **v1.0.6 made the game safer on every graphics card, NVIDIA and Intel too:** a Safe mode offer after a crash,
 > crash reports with a minidump, a PC check at the top of every log, the ready-made shaders only on the card they
 > were made on, AMD's FSR 4 / frame generation only on AMD cards, a "Your graphics card" screen at the first start
 > that sets the game up for AMD, NVIDIA or Intel, a Safe mode switch in F1, a skippable intro and a new splash sound
-> ([what's new and what was tested](../../releases/tag/v1.0.6)). The NVIDIA glitches some players see are not fixed
-> yet: please send a screenshot with your log.
+> ([what's new and what was tested](../../releases/tag/v1.0.6)).
 >
 > **v1.0.5 was a huge update.** Your game now gets the same HD look as the developer's:
 > PC key pictures instead of PlayStation buttons, HD fonts, HD level textures and the HD intro, all made from your
@@ -49,7 +90,7 @@ credits and share your source too.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.6-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.7-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -95,7 +136,7 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.6 |
+| | PlayStation 2 | TeKComps Punisher v1.0.7 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -222,14 +263,18 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   cutscene sound on RTX 3060/5070; the freeze at the first interrogation was found and fixed in v1.0.4, on every
   graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
   have a problem, please report it (see Reporting a bug).
+- **NVIDIA + HD textures:** on an RTX 5070 Laptop (v1.0.6, newest driver 621.47) HD textures broke most textures and
+  dropped the frame rate to single digits; without HD the game ran well. The cause isn't found yet, so **from v1.0.7
+  NVIDIA cards start with HD textures off** (F1 > Graphics > HD textures). If you turn them on and see the same, turn
+  them off again; if you can, send a screenshot with your log.
 - **NVIDIA: graphical glitches** have been reported on RTX 4090s (v1.0.5, drivers 621.xx). The logs showed no error,
-  and the cause is still unknown: v1.0.6 doesn't fix them. Please send a **screenshot** of the glitch with your newest
+  and the cause is still unknown. Please send a **screenshot** of the glitch with your newest
   log; say if they go away with **F1 > Graphics > Picture path: Direct** or in **Safe mode** (F1 > Graphics > Safe
   mode; restart after either). On NVIDIA driver 621.01-621.11 (reported picture problems, fixed in NVIDIA's 621.12
   hotfix) the game asks you to update the driver.
 - **New in v1.0.6:** at the first start the game shows **"Your graphics card"** (AMD, NVIDIA or Intel; the one on
   your PC is already picked) and sets the game up for it: AMD = tested on a Radeon RX 9070 XT; NVIDIA and Intel = the
-  safest settings for them (Direct3D 11, Copy, 3x or 2x, HD on, nothing AMD-only), not played on a real NVIDIA or
+  safest settings for them (Direct3D 11, Copy, 3x or 2x, nothing AMD-only; HD textures on, off on NVIDIA from v1.0.7), not played on a real NVIDIA or
   Intel card yet. **The settings take effect the next time you start the game.** Or keep your settings; change
   everything any time in F1. **The intro can be skipped** after its first 3 seconds (Enter / A / Start; a "Skip"
   hint shows). **After a crash** the next start offers **Safe mode** (Direct3D 11, 2x, no HD, no extra effects; for
@@ -310,6 +355,8 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 - **Wrong disc:** only the USA release works (SLUS-20864).
 - **"Stuck on the loading screen":** the first start can take up to a minute before the intro plays. Wait for it.
 - **An old version:** update to the newest release first.
+- **Broken picture, crashes or a slow game:** try **Safe mode** (F1 > Graphics) and, on NVIDIA, **HD textures off**,
+  then restart (see [Read this first](#read-this-first)). Say in the report what you tried.
 
 - **After a crash** (v1.0.4 and newer, started with `TeKComps Punisher.exe`): answer **Yes** to "Report it on GitHub?".
   The bug report form opens with your version, Windows, CPU and graphics card filled in, and your logs folder opens
@@ -368,7 +415,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.6 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.7 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 
