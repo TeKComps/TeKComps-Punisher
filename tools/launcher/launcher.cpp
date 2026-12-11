@@ -509,11 +509,12 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
         MessageBoxW(nullptr,
                     L"Also make the HD look? (Recommended)\n\nHD textures for every level and the HD intro movie, made "
                     L"from your disc on your graphics card. It downloads Real-ESRGAN (45 MB) and texconv (1 MB) from "
-                    L"github.com, checked by their SHA-256, and adds about 6 minutes on a fast graphics card (longer on slower ones), only this once.\n\n"
+                    L"github.com, checked by their SHA-256, and adds about 10 minutes on a fast graphics card (longer on slower ones; every HD picture is checked), only this once.\n\n"
                     L"No: the game is built without them (the PC key pictures and HD fonts are made either way). "
                     L"To add them later, hold Shift while starting TeKComps Punisher.\n\n"
-                    L"NVIDIA graphics cards: HD textures break most textures there for now, so the game starts with "
-                    L"them off on NVIDIA. You can still make them now and try them later in F1 > Graphics.",
+                    L"NVIDIA graphics cards: HD textures start OFF on NVIDIA for now. Update your NVIDIA driver first "
+                    L"(drivers 616 and 617 have a known bug that crashes this step). Every HD picture is now checked, "
+                    L"and wrong ones are redone or left out. You can try HD later in F1 > Graphics.",
                     kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES)
         args.push_back(L"--hud");
     std::wstring message;
@@ -528,7 +529,7 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
                           L"SETTINGS: press F1 in the game (controller: Back + Start). The game pauses; every setting says "
                           L"what it does, and \"restart to apply\" means it's used from the next start.\n\n"
                           L"At the first start the game asks for your graphics card and sets what works best on it, used "
-                          L"from the next start. NVIDIA: HD textures start OFF (they break textures on NVIDIA for now).\n\n"
+                          L"from the next start. NVIDIA: HD textures start OFF (wrong textures on NVIDIA up to v1.0.7; v1.0.8 checks every HD picture, not confirmed on NVIDIA yet: see the guide, part 3).\n\n"
                           L"IF SOMETHING GOES WRONG, before reporting: broken picture or crashes = F1 > Graphics > Safe mode, "
                           L"then restart. Broken textures on NVIDIA = F1 > Graphics > HD textures off, then restart.\n\n"
                           L"Everything is in \"HOW TO PLAY - settings and F1.txt\" (it opens now).\n\n"

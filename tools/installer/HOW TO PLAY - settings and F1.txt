@@ -34,13 +34,22 @@ At the first start the game shows "Your graphics card" (AMD, NVIDIA or Intel; th
 picked). It sets the graphics settings that work best on that kind of card:
 
   AMD     Direct3D 11, Copy picture path, 3x resolution, HD textures ON. Tested on a Radeon RX 9070 XT.
-  NVIDIA  Direct3D 11, Copy picture path, 3x resolution, HD textures OFF. On NVIDIA cards the HD textures break most
-          textures and drop the frame rate (a known bug we're working on), so they start off.
+  NVIDIA  Direct3D 11, Copy picture path, 3x resolution, HD textures OFF. On NVIDIA cards (tested: RTX 3070) the HD
+          textures came out wrong, so they start off. Not played on NVIDIA with v1.0.8 yet (see below).
   Intel   Direct3D 11, Copy picture path, 2x resolution, HD textures on.
 
-- NVIDIA + HD textures is NOT fixed yet, only avoided: that's why HD starts off on NVIDIA. If you picked your
-  settings before v1.0.7, nothing changes for you automatically: turn HD textures off yourself (F1 > Graphics).
-  Want to help? Turn HD on with Graphics API: Direct3D 11 and say on GitHub (issue #3) if the textures look right.
+- NVIDIA + HD textures, what we found (v1.0.8): the HD textures are made on YOUR PC, on your graphics card, while
+  the game is set up. On an RTX 3070 with NVIDIA driver 617.42 that step crashed the graphics card (a known NVIDIA
+  driver bug: Windows logs it as "nvlddmkm" event 153) and wrote WRONG pictures into the HD pack, so the game showed
+  the wrong picture on things (a map on Frank's jacket, rainbow stripes). On an AMD card the same step makes 0 wrong
+  of 3,720. v1.0.8 checks EVERY HD picture against the game's own: a wrong one is made again another way, or left out
+  (then the normal texture shows). It also stops the step if the graphics card hangs (it took 46 minutes before).
+  This is PROBABLY the fix, but it is NOT confirmed on an NVIDIA card yet, so HD still starts off on NVIDIA.
+  Want to try it? 1) Update your NVIDIA driver (616 and 617 have the bug). 2) Hold Shift while starting TeKComps
+     Punisher and say Yes to build again with the HD look (your saves and settings stay). 3) F1 > Graphics > HD
+     textures ON, restart. Please tell us on GitHub (issue #3) if the textures look right or not.
+- If you picked your settings before v1.0.7, nothing changes for you automatically: on NVIDIA turn HD textures off
+  yourself (F1 > Graphics) unless you rebuilt the HD textures with v1.0.8 as above.
 - These settings are used from the NEXT start (the screen says so). The start where you pick still uses what you
   had before.
 - "Keep my settings" changes nothing.
@@ -57,7 +66,8 @@ You can change everything in F1. What the main graphics settings do (F1 > Graphi
                       the picture looks broken or the game crashes. Your other settings are kept; turn it off to use
                       them again. Restart after turning it on or off.
   HD textures         Sharp HD fonts, HUD and textures. Off = the game's own textures (with PC key prompts).
-                      NVIDIA: keep it OFF for now (it breaks textures). Restart to apply.
+                      NVIDIA: OFF for now (wrong textures on v1.0.7 and older; v1.0.8 checks them, see part 3).
+                      Restart to apply.
   HD level textures   Also the sharper walls, signs and floors. Costs more graphics memory. Restart to apply.
   Internal resolution How sharp the 3-D is (2x to 8x). Higher = sharper but harder on your graphics card. If the game
                       gets slow, lower it. For 6x and 8x set Picture path to Direct.
@@ -77,15 +87,18 @@ What can happen when you change settings:
 5. IF SOMETHING GOES WRONG: DO THIS BEFORE YOU REPORT
 -----------------------------------------------------
   [ ] Your disc image is clean and made from your own USA disc (see part 1).
-  [ ] Your graphics driver is up to date (NVIDIA 621.01 to 621.11 have known picture problems: update).
-  [ ] Broken textures or a slow game on NVIDIA: F1 > Graphics > HD textures OFF, restart.
+  [ ] Your graphics driver is up to date (NVIDIA 616-617 crash the HD step, 621.01 to 621.11 have known picture
+      problems: update).
+  [ ] Broken textures or a slow game on NVIDIA: F1 > Graphics > HD textures OFF, restart. (Or update the driver and
+      build the HD textures again with v1.0.8: hold Shift while starting, see part 3.)
   [ ] Broken picture or crashes on any card: F1 > Graphics > Safe mode ON, restart.
   [ ] Turn off overlays that hook into games (recording or FPS overlays) and try again.
 
-Still a problem? Report it with:
-  - what you did and what happened, a screenshot if it's a picture problem;
+Still a problem? Report it, and send as much as you can: THE MORE LOGS AND INFO, THE BETTER AND FASTER IT GETS FIXED.
+  - what you did and what happened, screenshots if it's a picture problem;
   - your newest game log from recompdata\logs (game-<date>-<time>.log), and crash-<date-time>.txt if there is one;
-  - which of the steps above you tried.
+  - the setup log (setup-<date>-<time>.log) and hd-later.log from the same folder, for anything about HD textures;
+  - your graphics card and driver version, and which of the steps above you tried.
 Where: GitHub (https://github.com/TeKComps/TeKComps-Punisher/issues) or the RecompLauncher report button.
 
 Official downloads are only on GitHub (TeKComps/TeKComps-Punisher) and the RecompLauncher store.

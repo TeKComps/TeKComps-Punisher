@@ -18,6 +18,7 @@
 #include "Kernel/Stubs/GS.h"
 #include "Kernel/Stubs/MPEG.h"
 #include "ps2_host_backend.h"
+extern "C" void rlDrawRenderBatchActive(void); // raylib (rlgl): draw what is queued
 #include "ps2_iop_host.h"
 #include "ps2x/iop/iop_subsystem.h"
 
@@ -3762,6 +3763,9 @@ void main()
                 std::filesystem::path path = dir / (std::string(name) + ".png");
                 for (int n = 2; std::filesystem::exists(path, ec) && n < 100; ++n)
                     path = dir / (std::string(name) + " (" + std::to_string(n) + ").png");
+                // v1.0.8 (RTX 3070, D3D11: F12 copies came out black while raylib's own were fine): draw what raylib still
+                // has queued (the game picture) before reading the screen, as raylib's own screenshot does after EndDrawing
+                rlDrawRenderBatchActive();
                 Image shot = LoadImageFromScreen();
                 std::fprintf(stderr, "[screenshot] %s (%dx%d)\n", path.string().c_str(), shot.width, shot.height);
                 std::thread([shot, p = path.string()]() mutable
@@ -3793,6 +3797,9 @@ void main()
             if (GetTime() - s_tekShotLast >= s_tekShotEvery)
             {
                 s_tekShotLast = GetTime();
+                // v1.0.8 (RTX 3070, D3D11: F12 copies came out black while raylib's own were fine): draw what raylib still
+                // has queued (the game picture) before reading the screen, as raylib's own screenshot does after EndDrawing
+                rlDrawRenderBatchActive();
                 Image shot = LoadImageFromScreen();
                 char shotPath[1024];
                 std::snprintf(shotPath, sizeof(shotPath), "%s/tekshot-%03d.png", s_tekShotDir, ++s_tekShotCount);

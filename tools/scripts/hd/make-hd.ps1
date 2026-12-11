@@ -48,6 +48,9 @@ if ($Level) {
     Get-ChildItem $fonts -File | Copy-Item -Destination $pack -Force
     Get-ChildItem (Join-Path $fonts 'replacements') -File | Copy-Item -Destination (Join-Path $pack 'replacements') -Force
     $bc7 = Join-Path $game 'textures-hd-bc7\SLUS-20864'
+    # v1.0.8: start from an empty pack: a picture the check leaves out now must not keep its old (maybe wrong) file
+    # from an earlier version's pack (the RTX 3070's v1.0.7 pack had wrong pictures)
+    Remove-Item $bc7 -Recurse -Force -ErrorAction SilentlyContinue
     & (Join-Path $hdTex 'make-bc7-pack.ps1') -In $pack -Out $bc7 -Texconv $Texconv -KeepPngFrom $fonts
     Remove-Item (Join-Path $work 'level-pack'), $dumps -Recurse -Force -ErrorAction SilentlyContinue
     Say 'HD level textures done'
@@ -64,9 +67,36 @@ if ($Intro) {
     New-Item -ItemType Directory -Force $in, $up | Out-Null
     $ErrorActionPreference = 'Continue'   # ffmpeg and Real-ESRGAN print progress on stderr
     & $ff -hide_banner -loglevel error -y -i $bik.FullName -fps_mode passthrough (Join-Path $in '%05d.png')
-    & $RealEsrgan -i $in -o $up -n realesr-animevideov3 -s 3 -f png 2>&1 | Out-Null
+    # v1.0.8: a time limit (stopped when no new frame for 2 minutes: NVIDIA 616/617 lost the graphics card here) and a
+    # check of every 10th frame against its original; if frames are missing or wrong, no HD intro (the original plays)
     New-Item -ItemType Directory -Force (Join-Path $game 'movies') | Out-Null
     $mkv = Join-Path $game 'movies\intro.mkv'
+    Remove-Item $mkv -Force -ErrorAction SilentlyContinue
+    $frames = @(Get-ChildItem $in -Filter *.png).Count
+    $p = Start-Process -FilePath $RealEsrgan -ArgumentList @('-i', "`"$in`"", '-o', "`"$up`"", '-n', 'realesr-animevideov3', '-s', '3', '-f', 'png') `
+        -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $work 'intro-esrgan.txt')
+    $last = 0; $lastAt = Get-Date; $stopped = $false
+    while (-not $p.WaitForExit(2000)) {
+        $n = @(Get-ChildItem -LiteralPath $up -Filter *.png -File -ErrorAction SilentlyContinue).Count
+        if ($n -ne $last) { $last = $n; $lastAt = Get-Date }
+        elseif (((Get-Date) - $lastAt).TotalSeconds -gt 120) { try { $p.Kill() } catch {}; $p.WaitForExit(10000) | Out-Null; $stopped = $true; break }
+    }
+    $made = @(Get-ChildItem $up -Filter *.png).Count
+    . (Join-Path $hdTex 'hd-compare.ps1')
+    $bad = 0; $checked = 0
+    foreach ($f in @(Get-ChildItem $in -Filter *.png | Sort-Object Name) | Where-Object { [int]$_.BaseName % 10 -eq 1 }) {
+        $u = Join-Path $up $f.Name; $checked++
+        if (-not (Test-Path $u)) { $bad++; continue }
+        $d = try { Compare-HdPicture $f.FullName $u } catch { 999 }
+        if ($d -gt 25) { $bad++ }
+    }
+    Say "intro: $made of $frames frames$(if ($stopped) { ' (Real-ESRGAN stopped: no new frame for 2 minutes)' }); check: $bad of $checked wrong"
+    if ($made -lt $frames -or $bad -gt 0) {
+        $ErrorActionPreference = 'Stop'
+        Remove-Item $in, $up -Recurse -Force -ErrorAction SilentlyContinue
+        Say 'HD intro left out: frames missing or wrong (a graphics driver problem; update the driver). The original intro plays.'
+        return
+    }
     & $ff -hide_banner -loglevel error -y -framerate 30 -i (Join-Path $up '%05d.png') -c:v libsvtav1 -crf 28 -preset 6 `
         -pix_fmt yuv420p10le $mkv
     if ($LASTEXITCODE -or -not (Test-Path $mkv)) {   # no AV1 encoder: MPEG-4, bigger but plays the same

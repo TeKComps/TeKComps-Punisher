@@ -12,14 +12,19 @@ The full guide is **`HOW TO PLAY - settings and F1.txt`** in this folder (it als
   **"restart to apply"** means it's used from the next start.
 - **Why your settings are what they are:** at the first start the game asks for your graphics card (AMD, NVIDIA or
   Intel) and sets what works best on it, **from the next start**. AMD: tested (Radeon RX 9070 XT). NVIDIA and Intel:
-  the safest settings. **NVIDIA: HD textures start OFF**, because on NVIDIA cards they break most textures for now.
+  the safest settings. **NVIDIA: HD textures start OFF**: on NVIDIA cards (RTX 3070, driver 617.42) the HD step
+  crashed the graphics card and made wrong HD pictures. **v1.0.8 checks every HD picture** and leaves out wrong ones;
+  probably fixed, **not confirmed on NVIDIA yet**. To try it: update the NVIDIA driver, hold Shift while starting to
+  build again with the HD look, then F1 > Graphics > HD textures ON (see the guide, part 3).
 - **Changing them:** anything can be changed in F1. Higher resolution, HD textures and extras cost more of your
   graphics card; a setting that doesn't suit your card can glitch the picture or crash the game.
 - **Something wrong? Do this BEFORE you report:**
   1. Broken picture or crashes: **F1 > Graphics > Safe mode ON**, restart. (After a crash the next start offers it.)
   2. Broken textures or a slow game on NVIDIA: **F1 > Graphics > HD textures OFF**, restart.
   3. Update your graphics driver; use a clean disc image from your own USA disc.
-  4. Still wrong: report it with your newest game log (`recompdata\logs`) and say what you tried.
+  4. Still wrong: report it and **send as much as you can: the more logs and info, the better and faster it gets
+     fixed.** Your newest game log, the setup log and `hd-later.log` (all in `recompdata\logs`), screenshots, your
+     graphics card and driver, and what you tried.
   **Reports that skip these steps will be ignored.**
 
 ## How to play (Windows 10 or 11, 64-bit)
@@ -34,7 +39,7 @@ The full guide is **`HOW TO PLAY - settings and F1.txt`** in this folder (it als
    is removed afterward.
 5. It asks whether to make the **HD look** too (recommended): HD textures for the levels and the HD intro movie,
    made from your disc on your graphics card. This downloads Real-ESRGAN (45 MB) and texconv (1 MB) from github.com
-   and adds about 6 minutes on a fast graphics card (longer on slower ones), once. The PC key pictures and HD fonts are made either way.
+   and adds about 10 minutes on a fast graphics card (longer on slower ones; every HD picture is checked), once. The PC key pictures and HD fonts are made either way.
 6. After that, `TeKComps Punisher.exe` starts the game straight away. Hold **Shift** while starting it to rebuild
    (or to add the HD look later).
 

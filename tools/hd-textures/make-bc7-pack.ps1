@@ -40,20 +40,48 @@ $ErrorActionPreference = 'Continue'
 $ErrorActionPreference = 'Stop'
 $made = @(Get-ChildItem -LiteralPath $dst -Filter *.dds).Count
 "BC7: $made of $($bc.Count) pictures in $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s; $keep kept as PNG"
-# color check: decode up to 5 of the new files back to PNG and compare the average color with the original
-$chk = Join-Path $env:TEMP 'tek-bc7-check'; New-Item -ItemType Directory -Force $chk | Out-Null
-$worst = 0.0
-foreach ($p in ($bc | Select-Object -First 5)) {
+# v1.0.8 (Dec 10, 2026): check EVERY BC7 file, not 5. texconv packs BC7 on the graphics card (DirectCompute), and NVIDIA
+# drivers 616/617 have a compute bug (RTX 3070 test: wrong HD pictures in the game). Each new file is decoded back
+# (its full-size level) and compared with its PNG (hd-compare.ps1); a wrong one is replaced by the PNG itself (the
+# game reads PNG replacements too: right by definition, just bigger). The smaller mip levels are not checked.
+. (Join-Path $PSScriptRoot 'hd-compare.ps1')
+$chk = Join-Path $env:TEMP 'tek-bc7-check'
+if (Test-Path -LiteralPath $chk) { Remove-Item -LiteralPath $chk -Recurse -Force }
+New-Item -ItemType Directory -Force $chk | Out-Null
+$t1 = Get-Date
+$ddsList = Join-Path $env:TEMP 'tek-bc7-dds-list.txt'
+[IO.File]::WriteAllLines($ddsList, @($bc | ForEach-Object { Join-Path $dst ([IO.Path]::GetFileNameWithoutExtension($_) + '.dds') } | Where-Object { Test-Path -LiteralPath $_ }))
+$ErrorActionPreference = 'Continue'
+& $Texconv -nologo -y -ft png -f R8G8B8A8_UNORM -o $chk -flist $ddsList 2>&1 | Out-Null
+$ErrorActionPreference = 'Stop'
+function Get-Bc7Diff([string]$p) {   # BC7 against its own PNG: a few points off at most when right
     $name = [IO.Path]::GetFileNameWithoutExtension($p)
-    & $Texconv -nologo -y -ft png -f R8G8B8A8_UNORM -o $chk (Join-Path $dst "$name.dds") | Out-Null
-    $avg = foreach ($file in $p, (Join-Path $chk "$name.png")) {
-        $img = [Drawing.Bitmap]::FromFile($file); $sum = 0.0; $n = 0
-        for ($y = 0; $y -lt $img.Height; $y += 8) { for ($x = 0; $x -lt $img.Width; $x += 8) { $c = $img.GetPixel($x, $y); $sum += $c.R + $c.G + $c.B; $n++ } }
-        $img.Dispose(); $sum / [math]::Max(1, $n * 3)
+    $dds = Join-Path $dst "$name.dds"; $back = Join-Path $chk "$name.png"
+    if ((Test-Path -LiteralPath $dds) -and (Test-Path -LiteralPath $back)) { try { Compare-HdPicture $p $back } catch { 999 } } else { 999 }
+}
+$right = 0; $asPng = @(); $redo = @()
+foreach ($p in $bc) { if ((Get-Bc7Diff $p) -le 12) { $right++ } else { $redo += $p } }
+# wrong ones: made again on the processor (-nogpu: texconv's graphics card BC7 packing is known to corrupt textures on
+# some cards, Dolphin forum), checked again; still wrong = the PNG itself goes in the pack
+$cpuFixed = 0
+if ($redo.Count) {
+    [IO.File]::WriteAllLines($list, $redo)
+    $ErrorActionPreference = 'Continue'
+    & $Texconv -nologo -y -nogpu --ignore-srgb -f BC7_UNORM -m 0 -o $dst -flist $list 2>&1 | Out-Null
+    [IO.File]::WriteAllLines($ddsList, @($redo | ForEach-Object { Join-Path $dst ([IO.Path]::GetFileNameWithoutExtension($_) + '.dds') } | Where-Object { Test-Path -LiteralPath $_ }))
+    & $Texconv -nologo -y -ft png -f R8G8B8A8_UNORM -o $chk -flist $ddsList 2>&1 | Out-Null
+    $ErrorActionPreference = 'Stop'
+    foreach ($p in $redo) {
+        $diff = Get-Bc7Diff $p
+        if ($diff -le 12) { $cpuFixed++; continue }
+        $name = [IO.Path]::GetFileNameWithoutExtension($p)
+        Remove-Item -LiteralPath (Join-Path $dst "$name.dds") -Force -ErrorAction SilentlyContinue
+        Copy-Item -LiteralPath $p $dst -Force
+        $asPng += "$name ($([math]::Round($diff, 1)))"
     }
-    $worst = [math]::Max($worst, [math]::Abs($avg[0] - $avg[1]))
 }
 Remove-Item -LiteralPath $chk -Recurse -Force
-if ($worst -gt 3) { "!!! COLOR CHECK FAILED: the BC7 files differ from the PNGs by $([math]::Round($worst, 1)) on average (0-255)" }
-else { "color check: average color within $([math]::Round($worst, 1)) of the PNGs (0-255)" }
+Remove-Item -LiteralPath $ddsList -Force -ErrorAction SilentlyContinue
+"BC7 check: $right of $($bc.Count) right; $cpuFixed made again on the processor; $($asPng.Count) still wrong, kept as PNG instead ($([math]::Round(((Get-Date) - $t1).TotalSeconds)) s)"
+$asPng | Select-Object -First 10 | ForEach-Object { "  kept as PNG: $_" }
 "size: $([math]::Round((Get-ChildItem -LiteralPath $dst -File | Measure-Object Length -Sum).Sum / 1MB)) MB"

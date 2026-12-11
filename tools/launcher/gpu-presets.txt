@@ -1,4 +1,4 @@
-# TeKComps Punisher: graphics card presets (v1.0.6, Dec 10, 2026; v1.0.7: NVIDIA starts with HD textures off).
+# TeKComps Punisher: graphics card presets (v1.0.6, Dec 10, 2026; v1.0.7: NVIDIA starts with HD textures off; v1.0.8: still off until the checked HD pack is confirmed on an NVIDIA card).
 # At the first start (and when the graphics card changes) the game shows its "Your graphics card" screen with one
 # card per section below (the card found on the PC is picked) and "Keep my settings". "tested" names the cards a preset
 # was played on; empty "tested" = the card says it wasn't played on that kind of card yet (the safest settings for it).

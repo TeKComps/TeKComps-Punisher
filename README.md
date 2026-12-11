@@ -42,7 +42,7 @@ credits and share your source too.
 > | Card | What it sets | Why |
 > |---|---|---|
 > | AMD | Direct3D 11, Copy, 3x, HD textures **on** | tested on a Radeon RX 9070 XT |
-> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA cards the HD textures break most textures and drop the frame rate (a known bug, being fixed) |
+> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA the HD step made wrong pictures (cause found, v1.0.8 checks every picture; not confirmed on NVIDIA yet) |
 > | Intel | Direct3D 11, Copy, 2x, HD textures on | the safest settings; not played on a real Intel card yet |
 >
 > **Changing them:** everything can be changed in F1 > Graphics. Higher resolution, HD textures and extras cost more
@@ -53,7 +53,9 @@ credits and share your source too.
 > 1. Broken picture or crashes: **F1 > Graphics > Safe mode ON**, restart. (After a crash the next start offers it: say Yes.)
 > 2. Broken textures or a slow game on NVIDIA: **F1 > Graphics > HD textures OFF**, restart.
 > 3. Update your graphics driver, close recording/FPS overlays, use a clean disc image from your own USA disc.
-> 4. Still wrong: [report it](#reporting-a-bug) with your newest game log and **say which of these you tried**.
+> 4. Still wrong: [report it](#reporting-a-bug) and **send as much as you can: the more logs and info, the better and
+>    faster I can fix it.** Your newest game log, the setup log and `hd-later.log` (all in `recompdata\logs`),
+>    screenshots, your graphics card and driver, and **which of these you tried**.
 >
 > **Reports that skip these steps will be ignored.** Everything in one page: `HOW TO PLAY - settings and F1.txt`
 > in the download (it also opens after the first setup).
@@ -62,17 +64,25 @@ credits and share your source too.
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
-> **v1.0.7 fixes a crash after about 15 minutes of play** (at a level load, on every graphics card: the game ran out
+> **v1.0.8: the cause of the wrong HD textures on NVIDIA is found.** The HD textures are made on *your* PC, on your
+> graphics card, during setup. On an RTX 3070 (NVIDIA driver 617.42) that step crashed the graphics card (a known
+> NVIDIA driver bug) and wrote wrong pictures into the HD pack. **v1.0.8 checks every HD picture against the game's
+> own** (wrong ones are made again another way or left out), stops the HD step if the graphics card hangs, fixes black
+> F12 screenshots and warns about NVIDIA drivers 616/617 ([what's new and what was tested](../../releases/tag/v1.0.8)).
+>
+> **Honestly:** the fix hasn't been played on an NVIDIA card yet, so **NVIDIA still starts with HD textures off**. To
+> try HD on NVIDIA: update your driver, let v1.0.8 build again with the HD look (or hold Shift while starting), then
+> F1 > Graphics > HD textures ON, and tell us in [#3](../../issues/3) whether the textures look right.
+>
+> **v1.0.7 fixed a crash after about 15 minutes of play** (at a level load, on every graphics card: the game ran out
 > of memory for its threads), **counts a game that stops on an error as a crash** (crash note, Safe mode offer;
 > before it said "closed normally"), **starts NVIDIA cards with HD textures off** (they break textures there for
 > now), and **explains every setting in the game, the setup and a new guide** (see Read this first above)
 > ([what's new and what was tested](../../releases/tag/v1.0.7)).
 >
 > **Honestly:** the crash fix was tested in runs of up to 4 minutes, not a full 15-minute session; if it still
-> crashes for you, the crash note and your log will show why. **NVIDIA + HD textures is NOT fixed, only avoided**
-> (HD starts off on NVIDIA). If you picked your settings before v1.0.7, turn HD textures off yourself in F1 >
-> Graphics. NVIDIA players: HD on with **Graphics API: Direct3D 11** and telling us in [#3](../../issues/3) whether
-> the textures are right would help find the real fix.
+> crashes for you, the crash note and your log will show why. If you picked your settings before v1.0.7 and you're
+> on NVIDIA, turn HD textures off yourself in F1 > Graphics (or rebuild the HD textures with v1.0.8 as above).
 >
 > **v1.0.6 made the game safer on every graphics card, NVIDIA and Intel too:** a Safe mode offer after a crash,
 > crash reports with a minidump, a PC check at the top of every log, the ready-made shaders only on the card they
@@ -90,7 +100,7 @@ credits and share your source too.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.7-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.8-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -136,7 +146,7 @@ asking for the disc image again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.7 |
+| | PlayStation 2 | TeKComps Punisher v1.0.8 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -264,9 +274,10 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
   have a problem, please report it (see Reporting a bug).
 - **NVIDIA + HD textures:** on an RTX 5070 Laptop (v1.0.6, newest driver 621.47) HD textures broke most textures and
-  dropped the frame rate to single digits; without HD the game ran well. The cause isn't found yet, so **from v1.0.7
-  NVIDIA cards start with HD textures off** (F1 > Graphics > HD textures). If you turn them on and see the same, turn
-  them off again; if you can, send a screenshot with your log.
+  dropped the frame rate to single digits; without HD the game ran well. **From v1.0.7 NVIDIA cards start with HD
+  textures off.** v1.0.8: the cause was found on an RTX 3070 (the HD step on the player's PC crashed the graphics card
+  on driver 617.42 and made wrong pictures); every HD picture is now checked. Not confirmed on NVIDIA yet: update
+  your driver, build again with the HD look, turn HD on and tell us in #3 how it looks.
 - **NVIDIA: graphical glitches** have been reported on RTX 4090s (v1.0.5, drivers 621.xx). The logs showed no error,
   and the cause is still unknown. Please send a **screenshot** of the glitch with your newest
   log; say if they go away with **F1 > Graphics > Picture path: Direct** or in **Safe mode** (F1 > Graphics > Safe
@@ -415,7 +426,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.7 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.8 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

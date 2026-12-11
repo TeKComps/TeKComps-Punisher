@@ -1074,7 +1074,7 @@ def get_hd_tools(dest):
 
 def make_hd(dest, full, allow_download=True):
     """The PC key pictures and HD fonts (always, seconds); with the HD option also the HD level textures and the HD
-    intro (Real-ESRGAN on the graphics card, about 6 minutes on a fast card, longer on slower ones). All from the player's own disc."""
+    intro (Real-ESRGAN on the graphics card, about 10 minutes on a fast card with the v1.0.8 picture checks, longer on slower ones). All from the player's own disc."""
     cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
            os.path.join(ROOT, 'tools', 'scripts', 'hd', 'make-hd.ps1'), '-Data', dest, '-Python', sys.executable]
     if full:
@@ -1183,7 +1183,7 @@ def prepare(a):
         steps.append(('achievements', 'Making the achievement pictures and sound from your disc'))
     steps.append(('keys', 'Making the PC key pictures and HD fonts from your disc'))
     if opts['hud']:
-        steps.append(('hud', 'Making the HD textures and HD intro from your disc (about 6 minutes on a fast graphics card, longer on slower ones)'))
+        steps.append(('hud', 'Making the HD textures and HD intro from your disc (about 10 minutes on a fast graphics card, longer on slower ones; every HD picture is checked)'))
     steps.append(('finish', 'Finishing'))
     t_all = time.time()
     gen = setup_dir(dest, 'work', 'gen')

@@ -87,6 +87,9 @@ body:
       description: |
         Drag in the newest `game-<date>-<time>.log` from `recompdata\logs` (in RecompLauncher: the game's page >
         Open Logs Folder), and `recompdata\game\settings.toml`. A screenshot (F12) helps too.
+        **The more logs and info, the better and faster it gets fixed:** for anything about HD textures also the
+        setup log (`setup-<date>-<time>.log`) and `hd-later.log` from the same folder, plus `crash-<date-time>.txt`
+        if there is one.
     validations:
       required: true
   - type: checkboxes

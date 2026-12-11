@@ -149,7 +149,11 @@ def main():
                     ('tools/audio/vse2wav.py', 'audio/vse2wav.py'),
                     # v1.0.5: the key pictures, HD fonts, HD level textures and HD intro, made from the player's disc
                     ('tools/hd-textures/upscale-textures.ps1', 'hd-textures/upscale-textures.ps1'),
-                    ('tools/hd-textures/make-bc7-pack.ps1', 'hd-textures/make-bc7-pack.ps1')):
+                    ('tools/hd-textures/make-bc7-pack.ps1', 'hd-textures/make-bc7-pack.ps1'),
+                    # v1.0.8: every HD picture is checked against its original (upscale-textures.ps1 uses it;
+                    # check-hd-pack.ps1 checks a finished pack)
+                    ('tools/hd-textures/hd-compare.ps1', 'hd-textures/hd-compare.ps1'),
+                    ('tools/hd-textures/check-hd-pack.ps1', 'hd-textures/check-hd-pack.ps1')):
         copy(S(*rel.split('/')), os.path.join(sc, *to.split('/')))
     for r, _d, fs in os.walk(S('tools', 'scripts', 'hd')):   # make-hd.ps1, make-fonts.ps1, disc-textures.py,
         for f in fs:                                           # level-recipe.tsv, fonts\ (our pixels only)

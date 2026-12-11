@@ -423,6 +423,12 @@ namespace tek_pc
         if (v >= 621.005 && v < 621.115)
             return "NVIDIA driver " + n + " has reported picture problems (black screens, flicker, lines); NVIDIA's hotfix "
                    "621.12 and newer drivers fix them: please update your graphics driver";
+        // v1.0.8 (RTX 3070 test, Dec 10): 616.92 / 617.42 lose the graphics card in some Vulkan compute work (nvlddmkm
+        // event 153, "device lost"; NVIDIA dev forum, NVIDIA bug 6822663, fix "for a future driver"). The HD step's
+        // Real-ESRGAN hit it 3 of 3 times on 617.42 and made wrong HD pictures.
+        if (v >= 616.0 && v < 621.0)
+            return "NVIDIA driver " + n + " has a known bug that can crash the HD texture step and make wrong HD pictures "
+                   "(\"device lost\"): please update your graphics driver, then build the HD textures again";
         return std::string();
     }
 
