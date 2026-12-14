@@ -170,6 +170,17 @@ namespace tekcomps_fps
 
     const char *actionName(Action action) { return kActions[static_cast<size_t>(action)].name; }
 
+    // Dec 14 (v1.0.10): true = the key is bound to a game action (host_input's "last used" test: a function key a
+    // player bound to the game counts as keyboard play, the unbound ones are only hotkeys)
+    bool keyBoundToGame(int key)
+    {
+        for (int a = 0; a < static_cast<int>(Action::Count); ++a)
+            for (const Input &input : bindings(static_cast<Action>(a)))
+                if (input.kind == InKey && input.code == key)
+                    return true;
+        return false;
+    }
+
     // TEK_KEYS_CHECK=1: print the whole table at start (test runs never read the keyboard)
     namespace
     {
@@ -287,19 +298,22 @@ namespace ps2_mouse_look
         }
     }
 
-    bool cameraMode()
+    bool allowed()
     {
         static const bool on = []
         {
             if (!tekcomps_fps::enabled())
                 return false;
             const char *mouse = std::getenv("TEK_MOUSE");
-            if (mouse && mouse[0] == '0' && !std::getenv("TEK_MOUSE_LOOK_TEST"))
-                return false;
-            const char *mode = std::getenv("TEK_MOUSE_LOOK");
-            return !(mode && std::string(mode) == "stick");
+            return !(mouse && mouse[0] == '0' && !std::getenv("TEK_MOUSE_LOOK_TEST"));
         }();
         return on;
+    }
+
+    bool cameraMode()
+    {
+        // v1.0.10: camera or stick is read live (F1 > Controls > Mouse look; was next start)
+        return allowed() && !tek_live::values().mouseLookStick.load(std::memory_order_relaxed);
     }
 
     bool hookActive()
@@ -404,18 +418,18 @@ namespace
 
     // VENDETTA_KEYBOARD=<player> (settings.toml [controls] keyboard): which player the keyboard plays as, 1-4, or 0 =
     // nobody; that player's controller still works too. Unset: player 1. VENDETTA_NO_HOST_INPUT=1 (test runs): nobody.
+    // v1.0.10: read live (tek_live keyboardPlayer, set from VENDETTA_KEYBOARD at start and by F1 > Controls)
     int keyboardPadIndex()
     {
-        static const int index = []
+        static const bool ignored = []
         {
-            const char *ignored = std::getenv("VENDETTA_NO_HOST_INPUT");
-            if (ignored && ignored[0] != '0')
-                return -1;
-            const char *value = std::getenv("VENDETTA_KEYBOARD");
-            const int player = (value && *value) ? std::atoi(value) : 1;
-            return (player >= 1 && player <= 4) ? player - 1 : -1;
+            const char *value = std::getenv("VENDETTA_NO_HOST_INPUT");
+            return value && value[0] != '0';
         }();
-        return index;
+        if (ignored)
+            return -1;
+        const int player = tek_live::values().keyboardPlayer.load(std::memory_order_relaxed);
+        return (player >= 1 && player <= 4) ? player - 1 : -1;
     }
 }
 

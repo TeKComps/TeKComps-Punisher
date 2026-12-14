@@ -8,6 +8,13 @@
 #   - a time limit: Real-ESRGAN is stopped when it writes nothing new for -StallSeconds
 #   - every HD picture is checked against its original (hd-compare.ps1); wrong or missing ones are made again with
 #     the other model (realesr-animevideov3, which ran clean on the RTX 3070), and left out if still wrong
+# v1.0.10 (Dec 14, 2026): the RTX 5070 Laptop report (#3) had every picture right up to one point and every picture
+# after it wrong (in name order: 1700 right, then 1961 wrong, and the second model's run failed after 7): the graphics
+# card stopped partway and Real-ESRGAN kept writing. So it runs in batches (-Batch), a fresh start each, every batch
+# checked right away. A wrong batch is made again after a pause (the driver recovers), then in smaller tiles, then with
+# the other model; only what is still wrong is left out. A few wrong in a batch (5% or less: the picture itself, not
+# the card) go straight to the other model, as before v1.0.10. Two batches in a row with under 25% right after the
+# tries = the card is gone: the rest is left out at once instead of waiting on time limits.
 param(
     [Parameter(Mandatory)] [string]$Dumps,      # ...\SLUS-20864\dumps
     [Parameter(Mandatory)] [string]$Out,        # where the HD PNGs go (e.g. a staging folder, then copy to replacements)
@@ -18,7 +25,9 @@ param(
     [string]$Exe = '',                          # realesrgan-ncnn-vulkan.exe (setup: the one it downloaded)
     [int]$StallSeconds = 120,                   # stop Real-ESRGAN when no new picture appears for this long
     [double]$Limit = 25,                        # check: more than this (0-255) different from the original = wrong (AMD real run: worst 33, 3 of 3720 over 25; planted swaps: 34, 36)
-    [int]$TinySide = 8                          # textures this small or smaller are left alone
+    [int]$TinySide = 8,                         # textures this small or smaller are left alone
+    [int]$Batch = 300,                          # pictures per Real-ESRGAN start (one start costs ~4 s on an RX 9070 XT)
+    [int]$PauseSeconds = 8                      # wait before making a wrong batch again (the graphics driver recovers)
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -46,9 +55,11 @@ $todo = @($todo | Where-Object { [Math]::Max($size[$_.Name][0], $size[$_.Name][1
 if ($todo.Count -eq 0) { return }
 
 # Real-ESRGAN with a time limit: returns when it ends, or stops it when no new picture appeared for $StallSeconds
-function Invoke-Upscale([string]$In, [string]$Up, [string]$Net, [int]$Count) {
+function Invoke-Upscale([string]$In, [string]$Up, [string]$Net, [int]$Count, [int]$Tile = 0) {
     $t0 = Get-Date
-    $p = Start-Process -FilePath $exe -ArgumentList @('-i', "`"$In`"", '-o', "`"$Up`"", '-n', $Net, '-s', '4', '-f', 'png') `
+    $a = @('-i', "`"$In`"", '-o', "`"$Up`"", '-n', $Net, '-s', '4', '-f', 'png')
+    if ($Tile) { $a += @('-t', "$Tile") }
+    $p = Start-Process -FilePath $exe -ArgumentList $a `
         -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $Work "esrgan-$Net.txt")
     $last = 0; $lastAt = Get-Date
     while (-not $p.WaitForExit(2000)) {
@@ -74,25 +85,67 @@ function Get-Wrong([object[]]$Files, [string]$Up) {
 }
 
 if (Test-Path $Work) { Remove-Item $Work -Recurse -Force }
-$in = New-Item -ItemType Directory -Force "$Work\in"; $up = New-Item -ItemType Directory -Force "$Work\up"
-$todo | Copy-Item -Destination $in
-Invoke-Upscale $in $up $Model $todo.Count
-$wrong = @(Get-Wrong $todo $up)
-$redone = 0; $dropped = @()
-if ($wrong.Count) {
-    "check: $($wrong.Count) of $($todo.Count) HD pictures missing or wrong: making them again with the other model"
-    $in2 = New-Item -ItemType Directory -Force "$Work\in2"; $up2 = New-Item -ItemType Directory -Force "$Work\up2"
-    $wrong | Copy-Item -Destination $in2
-    Invoke-Upscale $in2 $up2 'realesr-animevideov3' $wrong.Count
-    $still = @{}; foreach ($f in @(Get-Wrong $wrong $up2)) { $still[$f.Name] = 1 }
-    foreach ($f in $wrong) {
-        Remove-Item -LiteralPath (Join-Path $up $f.Name) -Force -ErrorAction SilentlyContinue
-        if ($still.ContainsKey($f.Name)) { $dropped += $f.Name; continue }
-        Move-Item -LiteralPath (Join-Path $up2 $f.Name) -Destination (Join-Path $up $f.Name) -Force
-        $redone++
-    }
+$up = New-Item -ItemType Directory -Force "$Work\up"
+$spoil = [int]("0$env:TEK_TEST_HD_SPOIL_AFTER")   # tests: act like a card that stops after this many pictures per start
+$spoilRetries = $env:TEK_TEST_HD_SPOIL_RETRIES -eq '1' # tests: the tries made again break the same way
+function Invoke-Spoil([string]$Dir) {   # tests only: every picture after the first $spoil of this start gets the first one's picture
+    $made = @(Get-ChildItem -LiteralPath $Dir -Filter *.png -File | Sort-Object Name)
+    for ($i = $spoil; $i -lt $made.Count; $i++) { Copy-Item -LiteralPath $made[0].FullName $made[$i].FullName -Force }
 }
-"check: $($todo.Count - $wrong.Count) right the first time, $redone made again, $($dropped.Count) left out (the original shows)"
+$tries = @(@{ Net = $Model; Tile = 0 }, @{ Net = $Model; Tile = 64 }, @{ Net = 'realesr-animevideov3'; Tile = 64 })
+$firstRight = 0; $redone = 0; $dropped = @(); $deadInARow = 0; $t0 = Get-Date
+$nb = [int][Math]::Ceiling($todo.Count / $Batch)
+for ($b = 0; $b -lt $nb; $b++) {
+    $part = @($todo[($b * $Batch)..([Math]::Min($todo.Count, ($b + 1) * $Batch) - 1)])
+    if ($deadInARow -ge 2) { $dropped += @($part | ForEach-Object { $_.Name }); continue }
+    $bin = New-Item -ItemType Directory -Force "$Work\in-$b"; $bup = New-Item -ItemType Directory -Force "$Work\up-$b"
+    $part | Copy-Item -Destination $bin
+    $line = Invoke-Upscale $bin $bup $Model $part.Count
+    if ($spoil -gt 0) { Invoke-Spoil $bup }
+    $wrong = @(Get-Wrong $part $bup)
+    $firstRight += $part.Count - $wrong.Count
+    if ($wrong.Count) {
+        "batch $($b + 1) of ${nb}: $($wrong.Count) of $($part.Count) HD pictures wrong or missing (the graphics card may have stopped; $line)"
+        # its last messages, without the progress lines ("12.50%") and the card's feature lines ("[0 name]  fp16-p/s/a=...")
+        Get-Content -LiteralPath (Join-Path $Work "esrgan-$Model.txt") -ErrorAction SilentlyContinue |
+            Where-Object { $_.Trim() -and $_ -notmatch '^\s*[\d.]+%\s*$' -and $_ -notmatch '^\[\d+ .*\]\s+\S+=' } | Select-Object -Last 3 |
+            ForEach-Object { "  Real-ESRGAN said: $_" }
+    }
+    # a few wrong (5% or less) = the pictures themselves: the same model can't change them, so straight to the other
+    # one, no pause; more = the card may have stopped: the same model again after a pause first
+    $few = $wrong.Count -le [Math]::Max(1, $part.Count * 0.05)
+    $try = if ($few) { $tries.Count - 1 } else { 0 }
+    while ($wrong.Count -and $try -lt $tries.Count) {
+        $t = $tries[$try]; $try++
+        if (-not $few) { Start-Sleep -Seconds $PauseSeconds }
+        $rin = New-Item -ItemType Directory -Force "$Work\in-$b-r$try"; $rup = New-Item -ItemType Directory -Force "$Work\up-$b-r$try"
+        $wrong | Copy-Item -Destination $rin
+        $null = Invoke-Upscale $rin $rup $t.Net $wrong.Count $t.Tile
+        if ($spoil -gt 0 -and $spoilRetries) { Invoke-Spoil $rup }
+        $still = @{}; foreach ($f in @(Get-Wrong $wrong $rup)) { $still[$f.Name] = 1 }
+        $fixed = 0
+        foreach ($f in $wrong) {
+            if ($still.ContainsKey($f.Name)) { continue }
+            Move-Item -LiteralPath (Join-Path $rup $f.Name) -Destination (Join-Path $bup $f.Name) -Force
+            $fixed++
+        }
+        $redone += $fixed
+        "  made again (try $try of $($tries.Count): $($t.Net)$(if ($t.Tile) { ", tiles of $($t.Tile)" })$(if (-not $few) { " after $PauseSeconds s" })): $fixed of $($wrong.Count) right"
+        $wrong = @($wrong | Where-Object { $still.ContainsKey($_.Name) })
+    }
+    foreach ($f in $wrong) { Remove-Item -LiteralPath (Join-Path $bup $f.Name) -Force -ErrorAction SilentlyContinue; $dropped += $f.Name }
+    # under 25% right after the tries (flat pictures pass by chance: a dead card still scored 9-19% in tests) = the
+    # card made nothing useful
+    $deadInARow = if (($part.Count - $wrong.Count) -lt [Math]::Ceiling($part.Count * 0.25)) { $deadInARow + 1 } else { 0 }
+    if ($deadInARow -ge 2 -and $b -lt $nb - 1) {
+        "!!! two batches in a row with under 25% right HD pictures: the graphics card stopped making them. The rest are left out (the original shows). Update the graphics driver, then hold Shift while starting TeKComps Punisher to build again."
+    }
+    Get-ChildItem -LiteralPath $bup -Filter *.png -File | Move-Item -Destination $up -Force
+    Remove-Item -LiteralPath $bin, $bup -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $Work -Directory -Filter "*-$b-r*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
+"Real-ESRGAN ($Model): $($todo.Count) pictures in $nb batches of up to $Batch, $([int]((Get-Date) - $t0).TotalSeconds) s"
+"check: $firstRight right the first time, $redone made again, $($dropped.Count) left out (the original shows)"
 $dropped | Select-Object -First 10 | ForEach-Object { "  left out: $_" }
 
 $n = 0

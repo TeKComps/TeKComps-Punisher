@@ -842,7 +842,9 @@ namespace ps2_host_settings
                 {"TEK_HD_TEXTURES", "0"}, {"TEK_HD_LEVEL_TEXTURES", "0"}, {"TEK_HD_MOVIES", "0"},
                 {"TEK_HD_COLLECT", "0"}, {"TEK_SHADER_SEED", "0"}, {"TEK_VK_OUTPUT", "0"},
                 {"TEK_FSR4", "0"}, {"TEK_FRAMEGEN", "0"}, {"TEK_HDR", "0"},
-                {"RRV_PCSX2_GS_ANISO", "0"}, {"TEK_PICTURE_FILTER", "0"}, {"TEK_SAFE_MODE_ON", "1"}};
+                {"RRV_PCSX2_GS_ANISO", "0"}, {"TEK_PICTURE_FILTER", "0"}, {"TEK_SAFE_MODE_ON", "1"},
+                // Dec 14 (v1.0.10): plain scaling too (the window's "fsr" sharpening filter, not FSR 4)
+                {"VENDETTA_FILTER", "bilinear"}};
             for (const auto &[name, value] : safe)
             {
 #if defined(_WIN32)
@@ -853,7 +855,7 @@ namespace ps2_host_settings
             }
             std::cerr << "[settings] SAFE MODE (" << why << "): Direct3D 11, Copy, 2x, no HD textures or HD movies, "
                          "no shader seed, no Vulkan output / FSR 4 / frame generation / HDR, no anisotropic filtering, "
-                         "no picture filter. For this start only; settings.toml is unchanged."
+                         "no picture filter, plain scaling (no sharpening). For this start only; settings.toml is unchanged."
                       << std::endl;
         };
         const char *safeEnv = std::getenv("TEK_SAFE_MODE");

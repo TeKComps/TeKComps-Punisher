@@ -1310,6 +1310,7 @@ bool PS2Runtime::initialize(const char *title)
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
 #else
         const ps2_host_settings::Settings &settings = ps2_host_settings::get();
+        ps2_host_window::keepTheWindowDuringLongStarts(); // Dec 14: no "Not responding" box during the first start
         // Made hidden, sized / made fullscreen as the settings ask, painted black, then shown: a window shown at once
         // appeared as a blank 640 x 448 box in the middle of the screen before going fullscreen.
         bool raylibMade = false;
@@ -2657,7 +2658,8 @@ uint32_t PS2Runtime::guestMalloc(uint32_t size, uint32_t alignment)
         const uint32_t n = ++s_failed;
         if (n <= 5u || (n & (n - 1u)) == 0u)
             std::cerr << "[heap] game malloc of " << size << " bytes failed (failure " << n << "; heap 0x" << std::hex
-                      << m_guestHeapBase << "-0x" << m_guestHeapLimit << std::dec << ")" << std::endl;
+                      << m_guestHeapBase << "-0x" << m_guestHeapLimit << std::dec << ")"
+                      << (m_guestHeapLimit <= m_guestHeapBase ? ": expected, the game carries on without it" : "") << std::endl;
     }
     return addr;
 }

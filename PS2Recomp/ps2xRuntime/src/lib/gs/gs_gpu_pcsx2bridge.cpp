@@ -1088,6 +1088,11 @@ namespace
                 return;
             }
             m_vsyncFails = 0u;
+            // test (Dec 14): TEK_TEST_SLOW_PICTURE_MS=<ms> makes each picture that slow, as on a slow graphics card
+            // (Radeon 890M report): the game then waits for the renderer and a newer picture is always queued
+            static const int s_testSlowMs = [] { const char *e = std::getenv("TEK_TEST_SLOW_PICTURE_MS"); return e ? std::atoi(e) : 0; }();
+            if (s_testSlowMs > 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(s_testSlowMs));
             if (m_direct)
             {
                 // PCSX2 showed it: nothing comes back to the CPU
@@ -1109,13 +1114,22 @@ namespace
             // would never show this one: no copy back to the CPU (at 4x+ that copy is what fell behind, and each
             // picture then waited behind two others: 13 -> 50 ms lag). TEK_SNAPSHOT_EVERY=1: copy every picture.
             static const bool s_everyPicture = [] { const char *e = std::getenv("TEK_SNAPSHOT_EVERY"); return e && *e == '1'; }();
-            if (!s_everyPicture && job.flip &&
+            // Dec 14 (v1.0.10, Radeon 890M report: the screen froze for up to 25 s while the game ran on): when the
+            // renderer is the slow side, a newer picture is ALWAYS queued, so every picture was skipped and the window
+            // kept its last one. Now a picture is only skipped while one was copied in the last 50 ms: a fast PC
+            // skips exactly as in v1.0.9, a starved one still shows about 20 pictures a second (Fable's review).
+            const int64_t skipNow = tek_lag::nowNs();
+            if (!s_everyPicture && job.flip && skipNow - m_lastCopyNs < 50'000'000LL &&
                 m_presentsIssued.load(std::memory_order_relaxed) - m_presentsDone.load(std::memory_order_relaxed) > 1u)
             {
                 ++m_snapshotsSkipped;
+                ++m_skippedInARow;
+                m_snapshotsSkippedShared.store(m_snapshotsSkipped, std::memory_order_relaxed);
                 copyLocalMemoryIfWanted();
                 return;
             }
+            m_skippedInARow = 0;
+            m_lastCopyNs = skipNow;
             if (logOn() && m_snapshotsSkipped && (m_seq % 600u) == 1u)
                 std::fprintf(stderr, "[pcsx2gs] %llu older pictures not copied back (a newer one was queued)\n",
                              static_cast<unsigned long long>(m_snapshotsSkipped));
@@ -1319,9 +1333,11 @@ namespace
                 {
                     noPictureReported = true;
                     std::fprintf(stderr, "[watchdog] the game made %llu pictures in %.1f s but none reached the screen "
-                                         "(copy-backs failed in a row: %u, vsyncs failed in a row: %u)\n",
+                                         "(copy-backs failed in a row: %u, vsyncs failed in a row: %u, older pictures "
+                                         "not copied so far: %llu)\n",
                                  static_cast<unsigned long long>(issued - issuedAtPublish), (now - publishedAt) / 1e9,
-                                 m_snapFails, m_vsyncFails);
+                                 m_snapFails, m_vsyncFails,
+                                 static_cast<unsigned long long>(m_snapshotsSkippedShared.load(std::memory_order_relaxed)));
                     std::fflush(stderr);
                     ps2_pad_rumble::stopAll();
                 }
@@ -1414,6 +1430,9 @@ namespace
         bool m_started = false, m_failed = false, m_stopping = false;
         std::atomic<uint64_t> m_presentsIssued{0}, m_presentsDone{0};
         uint64_t m_snapshotsSkipped = 0; // the PCSX2 thread only
+        uint32_t m_skippedInARow = 0;    // the PCSX2 thread only (Dec 14: skips since the last copy)
+        int64_t m_lastCopyNs = 0;        // the PCSX2 thread only (Dec 14: no skip when the last copy is 50 ms old)
+        std::atomic<uint64_t> m_snapshotsSkippedShared{0}; // the same count, for the watchdog thread
         // the device-lost recovery and the freeze watchdog (restartRenderer, watchdogMain)
         Config m_createConfig{};
         int m_restarts = 0;

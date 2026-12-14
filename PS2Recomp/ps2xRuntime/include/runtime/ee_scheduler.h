@@ -336,7 +336,8 @@ public:
     [[noreturn]] void invokeCurrent(GuestInvocation invocation);
     [[noreturn]] void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
     [[nodiscard]] bool hasInvocation(GuestInvocationKind kind, uint64_t tag) const;
-    [[nodiscard]] uint32_t invocationStackTop();
+    // Dec 14 (v1.0.10): handlerPc / what = the callback that needs the stack (named in the log and the crash note)
+    [[nodiscard]] uint32_t invocationStackTop(uint32_t handlerPc = 0u, const char *what = "");
     // TeKComps v1.0.7 (Dec 10): a thread that goes dormant (ends, is deleted or terminated) gives its callback stacks
     // back, so a long play session doesn't run out of the 14 (report 196630: "EE invocation stack space exhausted").
     void releaseInvocationStacks(int threadId);

@@ -192,3 +192,21 @@ namespace ps2_host_window
     }
 }
 #endif
+
+#include <cstdio>
+
+#if defined(_WIN32) && !defined(PS2X_HAS_GLFW)
+extern "C" __declspec(dllimport) void __stdcall DisableProcessWindowsGhosting(void);
+#endif
+
+namespace ps2_host_window
+{
+    void keepTheWindowDuringLongStarts()
+    {
+#if defined(_WIN32)
+        DisableProcessWindowsGhosting();
+        std::fprintf(stderr, "[window] Windows' \"Not responding\" box is off for the game (the first start of a new "
+                             "version can be busy ~25 s while the graphics driver builds shaders)\n");
+#endif
+    }
+}

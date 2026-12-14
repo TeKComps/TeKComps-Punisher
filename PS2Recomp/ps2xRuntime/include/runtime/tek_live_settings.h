@@ -31,6 +31,8 @@ namespace tek_live
         std::atomic<float> aimSens{0.6f};         // TEK_MOUSE_AIM_SENS (times mouseSens while aiming)
         std::atomic<bool> invertY{false};         // TEK_MOUSE_INVERT
         std::atomic<bool> aimHold{false};         // TEK_AIM_HOLD: aim (R3) while the key is held, instead of a toggle
+        std::atomic<int> keyboardPlayer{1};       // VENDETTA_KEYBOARD: 1-4, 0 = nobody (v1.0.10: live, was next start)
+        std::atomic<bool> mouseLookStick{false};  // TEK_MOUSE_LOOK=stick (v1.0.10: live, was next start)
         std::atomic<uint32_t> bindingsGeneration{0}; // bumped when a key binding changes
         // [sound]
         std::atomic<int> volume{100};             // 0-100

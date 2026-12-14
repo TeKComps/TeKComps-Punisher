@@ -453,7 +453,7 @@ namespace ps2_syscalls
         invocation.tag = syscallNumber;
         invocation.context = *ctx;
         invocation.context.pc = handler;
-        SET_GPR_U32(&invocation.context, 29, scheduler.invocationStackTop());
+        SET_GPR_U32(&invocation.context, 29, scheduler.invocationStackTop(invocation.context.pc, "syscall handler"));
         SET_GPR_U32(&invocation.context, 31, 0u);
         invocation.onComplete = [](const R5900Context &completed, R5900Context &parent)
         {
@@ -588,7 +588,11 @@ namespace ps2_syscalls
         {
             runtime->configureGuestHeap(heapBase, heapLimit);
             std::cerr << "[heap] SetupHeap(0x" << std::hex << heapBaseRaw << ", 0x" << heapSize << "): game heap 0x"
-                      << runtime->guestHeapBase() << "-0x" << runtime->guestHeapLimit() << std::dec << std::endl;
+                      << runtime->guestHeapBase() << "-0x" << runtime->guestHeapLimit() << std::dec
+                      << (runtime->guestHeapLimit() <= runtime->guestHeapBase()
+                              ? " (left empty on purpose: the game's own memory pools don't use it; its number code has its own)"
+                              : "")
+                      << std::endl;
 
             PS2_IF_AGRESSIVE_LOGS({
                 std::cerr << "[SetupHeap]"

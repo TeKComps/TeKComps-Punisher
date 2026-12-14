@@ -64,6 +64,28 @@ constexpr int kRlPixelFormatRgba8 = 7; // PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
 
 namespace tek_vkout
 {
+    // Dec 14 (v1.0.10): times a slow step; "announce" logs its start and end, otherwise only when over 0.5 s
+    struct TekSlowStep
+    {
+        const char *what;
+        bool announce;
+        std::chrono::steady_clock::time_point t0;
+        TekSlowStep(const char *w, bool a) : what(w), announce(a), t0(std::chrono::steady_clock::now())
+        {
+            if (announce)
+                std::fprintf(stderr, "[vkout] %s: starting\n", what);
+        }
+        ~TekSlowStep()
+        {
+            static std::atomic<int> slowLogged{0};
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            if (announce)
+                std::fprintf(stderr, "[vkout] %s: done in %lld ms\n", what, ms);
+            else if (ms > 500 && slowLogged.fetch_add(1) < 50)
+                std::fprintf(stderr, "[vkout] slow: %s took %lld ms\n", what, ms);
+        }
+    };
+
     namespace
     {
         // ---- switches ---------------------------------------------------------------------------------------------
@@ -1083,7 +1105,11 @@ void main()
             sc.header.pNext = &ver.header;
             vkDeviceWaitIdle_(s.device);
             destroySwapImagesState();
-            ffxReturnCode_t r = s.ffx.create(&s.fgSwapchain, &sc.header, nullptr);
+            ffxReturnCode_t r;
+            {
+                TekSlowStep t("frame generation swapchain", true); // Dec 14: which half of the ~20 s first start
+                r = s.ffx.create(&s.fgSwapchain, &sc.header, nullptr);
+            }
             if (r != FFX_API_RETURN_OK)
             {
                 s.fgSwapchain = nullptr;
@@ -1100,6 +1126,7 @@ void main()
             if (!s.fgFuncs.pOutAcquireNextImageKHR || !s.fgFuncs.pOutQueuePresentKHR || !s.fgFuncs.pOutGetSwapchainImagesKHR)
                 return why = "frame generation swapchain gave no functions", false;
             fetchSwapImages();
+            TekSlowStep t("frame generation context", true);
             return makeFgContext(why);
         }
 
@@ -1757,13 +1784,27 @@ void main()
         return true;
     }
 
+    // Dec 14 (v1.0.10): TeK's freeze (Dec 11: Vulkan + FSR 4 + frame generation, Windows closed the game as "not
+    // responding", exit 0xCFFFFFFF) left no trace in the log. Now a wait on the graphics card says so every 2 s instead
+    // of waiting silently, the first starts of the heavy AMD steps are logged with their time, and any of them taking
+    // over half a second is logged, so the last line of a frozen game's log names the step.
+    static void tekWaitFence(VkDevice device, VkFence fence, const char *what)
+    {
+        uint32_t waited = 0;
+        while (vkWaitForFences_(device, 1, &fence, VK_TRUE, 2000000000ull) == VK_TIMEOUT)
+        {
+            waited += 2;
+            std::fprintf(stderr, "[vkout] still waiting for the graphics card (%s) after %u s\n", what, waited);
+        }
+    }
+
     void submitFrame(const uint8_t *rgba, uint32_t width, uint32_t height)
     {
         State &s = S();
         if (!s.active || !rgba || width == 0 || height == 0 || static_cast<VkDeviceSize>(width) * height * 4u > s.staging[0].size)
             return;
         const int fi = s.frameIndex;
-        vkWaitForFences_(s.device, 1, &s.fence[fi], VK_TRUE, UINT64_MAX);
+        tekWaitFence(s.device, s.fence[fi], "picture done");
         std::memcpy(s.staging[fi].mapped, rgba, static_cast<size_t>(width) * height * 4u);
         if (width != s.srcW || height != s.srcH)
         {
@@ -1892,7 +1933,12 @@ void main()
             }
             if (hadFg)
             {
-                if (makeFrameGeneration(s.fgWhy))
+                bool fgAgain = false;
+                {
+                    TekSlowStep t("frame generation after a resize", false);
+                    fgAgain = makeFrameGeneration(s.fgWhy);
+                }
+                if (fgAgain)
                     std::fprintf(stderr, "[vkout] frame generation made again at %ux%u\n", s.swapW, s.swapH);
                 else
                     std::fprintf(stderr, "[vkout] frame generation OFF after the resize: %s\n", s.fgWhy.c_str());
@@ -1904,7 +1950,12 @@ void main()
         {
             s.fgPending = false;
             vkDeviceWaitIdle_(s.device);
-            if (makeFrameGeneration(s.fgWhy))
+            bool fgMade = false;
+            {
+                TekSlowStep t("frame generation start", true);
+                fgMade = makeFrameGeneration(s.fgWhy);
+            }
+            if (fgMade)
                 std::fprintf(stderr, "[vkout] frame generation started at %ux%u\n", s.swapW, s.swapH);
             else
             {
@@ -1927,10 +1978,10 @@ void main()
                 std::fprintf(stderr, "[fgtrace] frame %d: %s\n", tracedFrames, what);
         };
         step("wait fence");
-        vkWaitForFences_(s.device, 1, &s.fence[fi], VK_TRUE, UINT64_MAX);
+        tekWaitFence(s.device, s.fence[fi], "picture done");
         // Low latency (tek_low_latency.h): one frame in flight, the other one finished too
         if (tek_live::values().lowLatency.load(std::memory_order_relaxed))
-            vkWaitForFences_(s.device, 1, &s.fence[(fi + 1) % kFrames], VK_TRUE, UINT64_MAX);
+            tekWaitFence(s.device, s.fence[(fi + 1) % kFrames], "the other picture done");
         if (s.shotPending && s.shotPendingFrame == fi)
         {
             s.shotPending = false;
@@ -1940,7 +1991,11 @@ void main()
         uint32_t imageIndex = 0;
         auto acquire = s.fgSwapchain ? s.fgFuncs.pOutAcquireNextImageKHR : vkAcquireNextImageKHR_;
         step("acquire");
-        VkResult ar = acquire(s.device, s.swapchain, UINT64_MAX, s.acquired[fi], VK_NULL_HANDLE, &imageIndex);
+        VkResult ar;
+        {
+            TekSlowStep t("getting a screen picture (acquire)", false);
+            ar = acquire(s.device, s.swapchain, UINT64_MAX, s.acquired[fi], VK_NULL_HANDLE, &imageIndex);
+        }
         step(ar == VK_SUCCESS ? "acquired" : "acquire not VK_SUCCESS");
         if (ar == VK_ERROR_OUT_OF_DATE_KHR)
         {
@@ -1998,7 +2053,13 @@ void main()
         if (wantUpscale && !s.upscaler && newPicture)
         {
             std::string why;
-            if (!makeUpscaler(s.srcW, s.srcH, s.swapW, s.swapH, why))
+            static int upscalerStarts = 0;
+            bool upMade = false;
+            {
+                TekSlowStep t("FSR upscaling start", upscalerStarts++ < 3);
+                upMade = makeUpscaler(s.srcW, s.srcH, s.swapW, s.swapH, why);
+            }
+            if (!upMade)
             {
                 s.fsrWhy = why;
                 std::fprintf(stderr, "[vkout] FSR upscaling OFF: %s\n", why.c_str());
@@ -2061,6 +2122,7 @@ void main()
             if (newPicture)
             {
                 std::string why;
+                TekSlowStep t("FSR upscaling for a new picture size", false);
                 makeUpscaler(s.srcW, s.srcH, s.swapW, s.swapH, why);
                 toLayout(cb, s.upscaled, VK_IMAGE_LAYOUT_GENERAL);
                 ffxDispatchDescUpscale d{};
@@ -2084,7 +2146,12 @@ void main()
                 d.cameraFovAngleVertical = 2.0f * std::atan(cam.tanY);
                 d.viewSpaceToMetersFactor = 1.0f;
                 d.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
-                const ffxReturnCode_t ur = s.ffx.dispatch(&s.upscaler, &d.header);
+                static int dispatchesTimed = 0;
+                ffxReturnCode_t ur;
+                {
+                    TekSlowStep t("FSR upscale", dispatchesTimed++ < 2);
+                    ur = s.ffx.dispatch(&s.upscaler, &d.header);
+                }
                 static int logged = 0;
                 if (logged < 2 || ur != FFX_API_RETURN_OK)
                 {
@@ -2242,7 +2309,13 @@ void main()
         pi.pImageIndices = &imageIndex;
         auto presentFn = s.fgSwapchain ? s.fgFuncs.pOutQueuePresentKHR : vkQueuePresentKHR_;
         step("present");
-        const VkResult prr = presentFn(s.gfxQueue, &pi);
+        static int fgPresentsTimed = 0;
+        VkResult prr;
+        {
+            TekSlowStep t(s.fgSwapchain ? "showing the picture (frame generation)" : "showing the picture",
+                          s.fgSwapchain && fgPresentsTimed++ < 3);
+            prr = presentFn(s.gfxQueue, &pi);
+        }
         if (trace)
             std::fprintf(stderr, "[fgtrace] frame %d: presented, result %d\n", tracedFrames, prr);
         if (prr == VK_ERROR_OUT_OF_DATE_KHR || prr == VK_SUBOPTIMAL_KHR)

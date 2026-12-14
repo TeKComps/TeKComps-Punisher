@@ -12,6 +12,10 @@ namespace ps2_mouse_look
 {
     bool cameraMode();
 
+    // v1.0.10: mouse look may be used at all (the FPS controls are on, TEK_MOUSE not 0). The game hooks are installed
+    // whenever this is true, so F1 can switch Camera / Stick while the game runs (cameraMode() is read live).
+    bool allowed();
+
     // The mouse motion since the last call, in radians at the default sensitivity scale (yaw: right = +,
     // pitch: mouse forward = - unless inverted). Returns false (and zeros) when there was none. Motion older than
     // a quarter second is dropped, so nothing piled up in a menu turns the camera when play resumes.

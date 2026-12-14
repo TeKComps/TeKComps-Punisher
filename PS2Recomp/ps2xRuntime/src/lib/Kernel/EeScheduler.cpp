@@ -311,7 +311,7 @@ void EeScheduler::run()
                 renewTimeSlice();
                 if (getRegU32(&invocation.context, 29) == 0u)
                 {
-                    SET_GPR_U32(&invocation.context, 29, invocationStackTop());
+                    SET_GPR_U32(&invocation.context, 29, invocationStackTop(invocation.context.pc, "callback on a helper thread"));
                 }
                 owner->invocations.push_back(std::move(invocation));
             }
@@ -423,7 +423,7 @@ void EeScheduler::run()
             m_pendingInvocations.pop_front();
             if (getRegU32(&invocation.context, 29) == 0u)
             {
-                SET_GPR_U32(&invocation.context, 29, invocationStackTop());
+                SET_GPR_U32(&invocation.context, 29, invocationStackTop(invocation.context.pc, "pending callback"));
             }
             running->invocations.push_back(std::move(invocation));
             continue;
@@ -1451,7 +1451,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     assert(owner != nullptr);
     if (getRegU32(&invocation.context, 29) == 0u)
     {
-        SET_GPR_U32(&invocation.context, 29, invocationStackTop());
+        SET_GPR_U32(&invocation.context, 29, invocationStackTop(invocation.context.pc, "callback"));
     }
     invocation.sequence = ++m_invocationSequence;
     owner->invocations.push_back(std::move(invocation));
@@ -1469,7 +1469,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     {
         if (getRegU32(&it->context, 29) == 0u)
         {
-            SET_GPR_U32(&it->context, 29, invocationStackTop());
+            SET_GPR_U32(&it->context, 29, invocationStackTop(it->context.pc, "callback sequence"));
         }
         it->sequence = ++m_invocationSequence;
         owner->invocations.push_back(std::move(*it));
@@ -1492,7 +1492,7 @@ bool EeScheduler::hasInvocation(GuestInvocationKind kind, uint64_t tag) const
                        });
 }
 
-uint32_t EeScheduler::invocationStackTop()
+uint32_t EeScheduler::invocationStackTop(uint32_t handlerPc, const char *what)
 {
     assertExecutor();
     const GuestThread *owner = currentThread();
@@ -1544,15 +1544,35 @@ uint32_t EeScheduler::invocationStackTop()
     const uint32_t top = (testLimit.first != 0u && m_invocationStacksReserved >= testLimit.first)
                              ? 0u
                              : m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
+    // Dec 14 (v1.0.10): who holds the stacks ("thread:depth" each), for the warning and the crash note
+    const auto holders = [this]()
+    {
+        std::string list;
+        for (const auto &[k, stackTop] : m_invocationStackTops)
+        {
+            (void)stackTop;
+            list += (list.empty() ? "" : " ") + std::to_string(static_cast<int32_t>(k >> 32u)) + ":" +
+                    std::to_string(static_cast<uint32_t>(k & 0xFFFFFFFFu));
+        }
+        return list.empty() ? std::string("none") : list;
+    };
+    char needs[160];
+    std::snprintf(needs, sizeof(needs), "thread %d depth %zu, callback at 0x%x (%s), thread state %d, pc 0x%x, ra 0x%x", owner->id,
+                  depth, handlerPc, (what && *what) ? what : "?", static_cast<int>(owner->status), owner->activeContext().pc,
+                  getRegU32(&owner->activeContext(), 31));
     if (top == 0u)
     {
         throw std::runtime_error("EE invocation stack space exhausted (" + std::to_string(m_invocationStackTops.size()) +
-                                 " callback stacks in use at once)");
+                                 " callback stacks in use at once; needed by " + needs + "; held by thread:depth " + holders() + ")");
     }
     ++m_invocationStacksReserved;
     m_invocationStackTops.emplace(key, top);
     std::cerr << "[ee] callback stack " << m_invocationStacksReserved << " for thread " << owner->id << " depth " << depth
               << " at 0x" << std::hex << top << std::dec << " (" << m_invocationStackTops.size() << " in use)" << std::endl;
+    // Dec 14: 11 of the 14 made (normal play stays at 2): say who, before it can run out
+    if (m_invocationStacksReserved >= 11u)
+        std::cerr << "[ee] WARNING: " << m_invocationStacksReserved << " of 14 callback stacks made; this one for " << needs
+                  << "; held by thread:depth " << holders() << std::endl;
     return top;
 }
 

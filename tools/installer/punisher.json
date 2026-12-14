@@ -4,6 +4,7 @@
  "serial": "SLUS-20864",
  "elf": "SLUS_208.64",
  "elf_sha256": "E93A86C163BFE2E6B04D25A796695CF636E2A5879B9AA263B684E7272CEBF905",
+ "elf_size": 3712264,
  "disc_must_have": ["SYSTEM.CNF", "SLUS_208.64", "IOPRP280.IMG", "DATA"],
  "_redump_comment": "From redump.org (fetched Dec 8, 2026): each PS2 disc of The Punisher with its page id. The USA v1.01 disc is the one TeKComps is built for; TeK's own ISO matches it exactly.",
  "redump": [

@@ -23,6 +23,7 @@ Reports that skip these steps, or that come from a patched or downloaded disc im
 - Every setting has a line under it that says what it does.
 - A change is saved right away. If "restart to apply" shows next to it, it's used from the next start: close the
   game and start it again.
+- F1 > Controls: "Keyboard plays as" and "Mouse look" work right away since v1.0.10 (no restart).
 - The same settings are also in a window before the game starts: start TeKComps Punisher.exe with --settings.
 - The settings file is recompdata\game\settings.toml (you don't need to edit it).
 - A small "F1  Settings" sign shows at the bottom right a few seconds after each start, as a reminder.
@@ -35,7 +36,8 @@ picked). It sets the graphics settings that work best on that kind of card:
 
   AMD     Direct3D 11, Copy picture path, 3x resolution, HD textures ON. Tested on a Radeon RX 9070 XT.
   NVIDIA  Direct3D 11, Copy picture path, 3x resolution, HD textures OFF. On NVIDIA cards (tested: RTX 3070) the HD
-          textures came out wrong, so they start off. v1.0.8 fixes them (confirmed on an RTX 5070, see below).
+          textures came out wrong, so they start off. v1.0.8 checks them (clean on an RTX 5070) and v1.0.10 makes
+          wrong ones again (not tested on NVIDIA yet), see below.
   Intel   Direct3D 11, Copy picture path, 2x resolution, HD textures on.
 
 - NVIDIA + HD textures, what we found (v1.0.8): the HD textures are made on YOUR PC, on your graphics card, while
@@ -45,19 +47,30 @@ picked). It sets the graphics settings that work best on that kind of card:
   of 3,720. v1.0.8 checks EVERY HD picture against the game's own: a wrong one is made again another way, or left out
   (then the normal texture shows). It also stops the step if the graphics card hangs (it took 46 minutes before).
   A player on an RTX 5070 confirmed it (Dec 11): the textures are clean. On that card about half the HD pictures were
-  left out (they show the normal texture); making all of them right on NVIDIA is still being worked on, so HD still
-  starts off on NVIDIA.
+  left out (they show the normal texture): the graphics card stopped partway.
+  v1.0.10: the HD step now works in batches of 300 pictures. When the graphics card stops partway, the wrong pictures
+  are made again after a short pause, then in smaller pieces, then with a second model, instead of being left out.
+  This is NOT TESTED ON AN NVIDIA CARD YET, so HD still starts off on NVIDIA.
   Want to try it? 1) Update your NVIDIA driver (616 and 617 have the bug). 2) Hold Shift while starting TeKComps
-     Punisher and say Yes to build again with the HD look (your saves and settings stay). 3) F1 > Graphics > HD
-     textures ON, restart. Please tell us on GitHub (issue #3) if the textures look right or not.
+     Punisher and say Yes to build again from your disc image with the HD look: that makes the HD textures again
+     (your saves and settings stay). 3) F1 > Graphics > HD textures ON, restart. Please tell us on GitHub (issue #3)
+     if the textures look right or not, and send the setup log.
 - If you picked your settings before v1.0.7, nothing changes for you automatically: on NVIDIA turn HD textures off
-  yourself (F1 > Graphics) unless you rebuilt the HD textures with v1.0.8 as above.
+  yourself (F1 > Graphics) unless you built the HD textures again with v1.0.8 or newer as above.
 - These settings are used from the NEXT start (the screen says so). The start where you pick still uses what you
   had before.
 - "Keep my settings" changes nothing.
 - FSR 4, frame generation and Anti-Lag 2 are AMD-only: F1 greys them out on other cards and says why.
+- The first start of a new version with Vulkan output + FSR + frame generation takes about 25 seconds (the graphics
+  driver builds its shaders once). Since v1.0.10 Windows no longer calls the game "Not responding" while it waits.
+  Let it finish: the next starts take under a second.
 - If you change graphics cards, the screen shows again.
-- Updating TeKComps keeps your saves and settings.
+- Updating TeKComps keeps your saves and settings. Unzip the new version next to the old one and start it: it offers
+  to bring over your saves, settings, achievements, screenshots, game files and HD textures, and builds from them (no
+  disc image needed). Or unzip it over the old folder. See README.md, "Updating".
+  The HD textures aren't made again when the new version makes them the same way; a pack that is missing pictures is
+  made again. A failed update (no internet, not enough space, a closed window) keeps your old version playable.
+- Holding Shift while starting builds the game again from your disc image, and makes the HD textures again too.
 
 
 4. CHANGING SETTINGS, AND WHAT CAN HAPPEN
@@ -68,7 +81,8 @@ You can change everything in F1. What the main graphics settings do (F1 > Graphi
                       the picture looks broken or the game crashes. Your other settings are kept; turn it off to use
                       them again. Restart after turning it on or off.
   HD textures         Sharp HD fonts, HUD and textures. Off = the game's own textures (with PC key prompts).
-                      NVIDIA: OFF for now (wrong textures on v1.0.7 and older; v1.0.8 checks them, confirmed clean on an RTX 5070, see part 3).
+                      NVIDIA: OFF for now (wrong textures on v1.0.7 and older; v1.0.8 checks them, clean on an RTX
+                      5070; v1.0.10 makes wrong ones again, not tested on NVIDIA yet: see part 3).
                       Restart to apply.
   HD level textures   Also the sharper walls, signs and floors. Costs more graphics memory. Restart to apply.
   Internal resolution How sharp the 3-D is (2x to 8x). Higher = sharper but harder on your graphics card. If the game
@@ -92,7 +106,7 @@ What can happen when you change settings:
   [ ] Your graphics driver is up to date (NVIDIA 616-617 crash the HD step, 621.01 to 621.11 have known picture
       problems: update).
   [ ] Broken textures or a slow game on NVIDIA: F1 > Graphics > HD textures OFF, restart. (Or update the driver and
-      build the HD textures again with v1.0.8: hold Shift while starting, see part 3.)
+      build the HD textures again with v1.0.10: hold Shift while starting, see part 3.)
   [ ] Broken picture or crashes on any card: F1 > Graphics > Safe mode ON, restart.
   [ ] Turn off overlays that hook into games (recording or FPS overlays) and try again.
 

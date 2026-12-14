@@ -23,6 +23,11 @@
 #include <vector>
 #include "runtime/tek_latency.h"
 
+namespace tekcomps_fps
+{
+    bool keyBoundToGame(int key); // ps2_pad.cpp
+}
+
 namespace host_input
 {
     namespace
@@ -149,11 +154,30 @@ namespace host_input
         // Test switches: TEK_INPUT_DEVICE=keyboard|controller fixes it; TEK_INPUT_DEVICE_AT="20:controller,40:keyboard"
         // switches at those seconds after the window's first frame (a scheduled controller counts as plugged in);
         // TEK_INPUT_PAD_NAME names that controller.
-        void noteDevice(int device)
+        // Dec 14 (v1.0.10): the line says what made the switch (player logs showed the prompts going to keyboard
+        // icons during controller play, with nothing saying why)
+        void noteDevice(int device, const std::string &why = std::string())
         {
             if (tek_live::values().lastDevice.exchange(device, std::memory_order_relaxed) != device)
-                std::fprintf(stderr, "[input] last used: %s\n", device == tek_live::Controller ? "controller" : "keyboard / mouse");
+                std::fprintf(stderr, "[input] last used: %s%s%s%s\n", device == tek_live::Controller ? "controller" : "keyboard / mouse",
+                             why.empty() ? "" : " (", why.c_str(), why.empty() ? "" : ")");
         }
+
+        // Dec 14 (v1.0.10): keys that are TeKComps' own hotkeys or system keys, not game input: F1 (menu), F11, F12
+        // (screenshot) and the other function keys, Print Screen, Pause, the lock keys and the Windows keys. A
+        // controller player presses F1 on the keyboard, and the prompts went to keyboard icons (report 196630).
+        // Key codes: GLFW's (raylib uses the same numbers).
+        bool hotkeyNotGameInput(int key)
+        {
+            const bool hotkey = (key >= 280 && key <= 284) || (key >= 290 && key <= 314) || key == 343 || key == 347 || key == 348;
+            return hotkey && !tekcomps_fps::keyBoundToGame(key); // F2-F12 can be bound to a game action (F1 > Controls)
+        }
+
+        // Dec 14 (v1.0.10): the last time a controller was in use, held buttons and sticks too (not only new
+        // presses). For 2 s after it, the mouse moving alone does not switch to keyboard icons (a mouse on the same
+        // desk as a rumbling controller); a key or a mouse click still does.
+        std::atomic<int64_t> g_padActiveMs{-100000};
+        bool padRecentlyActive() { return steadyMs() - g_padActiveMs.load(std::memory_order_relaxed) < 2000; }
 
         struct DeviceTest
         {
@@ -237,14 +261,17 @@ namespace host_input
             return test;
         }
 
-        // raylib's window (the default): called by poll() each window frame
-        void detectDeviceRaylib(bool focused)
+        // raylib's window (the default): called by poll() each window frame. motionCounts: the mouse moving may
+        // count as keyboard / mouse use (Dec 14: not while the mouse is let go or right after it is captured or let go:
+        // the cursor jumps to / from the window's middle, and every focus regain flipped the icons, report 197937)
+        void detectDeviceRaylib(bool focused, bool motionCounts)
         {
             if (deviceFromTest() || testRun())
                 return;
             bool connected = false;
             bool padUsed = false;
             std::string usedName;
+            std::string padWhy;
             static std::array<std::array<float, 6>, kGamepads> lastAxes{};
             for (int g = 0; g < kGamepads; ++g)
             {
@@ -254,8 +281,16 @@ namespace host_input
                 if (!focused)
                     continue;
                 const bool usedBefore = padUsed;
-                for (int b = GAMEPAD_BUTTON_LEFT_FACE_UP; b <= GAMEPAD_BUTTON_RIGHT_THUMB && !padUsed; ++b)
-                    padUsed = IsGamepadButtonPressed(g, b);
+                bool held = false;
+                for (int b = GAMEPAD_BUTTON_LEFT_FACE_UP; b <= GAMEPAD_BUTTON_RIGHT_THUMB; ++b)
+                {
+                    if (!padUsed && IsGamepadButtonPressed(g, b))
+                    {
+                        padUsed = true;
+                        padWhy = "button " + std::to_string(b);
+                    }
+                    held = held || IsGamepadButtonDown(g, b);
+                }
                 for (int a = 0; a < 6; ++a)
                 {
                     const float v = GetGamepadAxisMovement(g, a);
@@ -265,9 +300,15 @@ namespace host_input
                     const bool trigger = a == GAMEPAD_AXIS_LEFT_TRIGGER || a == GAMEPAD_AXIS_RIGHT_TRIGGER;
                     const bool now = trigger ? v > 0.3f : std::fabs(v) > 0.5f;
                     const bool before = trigger ? was > 0.3f : std::fabs(was) > 0.5f;
-                    if (now && !before)
+                    held = held || now;
+                    if (now && !before && !padUsed)
+                    {
                         padUsed = true;
+                        padWhy = (trigger ? "trigger " : "stick axis ") + std::to_string(a);
+                    }
                 }
+                if (held || padUsed)
+                    g_padActiveMs.store(steadyMs(), std::memory_order_relaxed);
                 if (padUsed && !usedBefore)
                     usedName = GetGamepadName(g) ? GetGamepadName(g) : "";
             }
@@ -277,21 +318,27 @@ namespace host_input
             if (padUsed)
             {
                 notePadName(usedName.c_str());
-                noteDevice(tek_live::Controller);
+                noteDevice(tek_live::Controller, padWhy);
                 return;
             }
-            bool keyboardUsed = GetMouseWheelMove() != 0.0f;
-            for (int b = 0; b < 3 && !keyboardUsed; ++b)
-                keyboardUsed = IsMouseButtonPressed(b);
-            if (!keyboardUsed)
+            std::string why;
+            if (GetMouseWheelMove() != 0.0f)
+                why = "mouse wheel";
+            for (int b = 0; b < 3 && why.empty(); ++b)
+                if (IsMouseButtonPressed(b))
+                    why = "mouse button " + std::to_string(b);
+            if (why.empty() && motionCounts && !padRecentlyActive())
             {
                 const Vector2 d = GetMouseDelta();
-                keyboardUsed = std::fabs(d.x) + std::fabs(d.y) >= 4.0f;
+                const float moved = std::fabs(d.x) + std::fabs(d.y);
+                if (moved >= 4.0f)
+                    why = "mouse moved " + std::to_string(static_cast<int>(moved)) + " px";
             }
-            for (int k = KEY_SPACE; k <= KEY_KB_MENU && !keyboardUsed; ++k)
-                keyboardUsed = IsKeyPressed(k);
-            if (keyboardUsed)
-                noteDevice(tek_live::Keyboard);
+            for (int k = KEY_SPACE; k <= KEY_KB_MENU && why.empty(); ++k)
+                if (IsKeyPressed(k) && !hotkeyNotGameInput(k))
+                    why = "key " + std::to_string(k);
+            if (!why.empty())
+                noteDevice(tek_live::Keyboard, why);
         }
     }
 
@@ -352,7 +399,6 @@ namespace host_input
                 static int skipDeltas = 0;
                 const bool focused = IsWindowFocused();
                 const bool menu = g_menuOpen.load(std::memory_order_relaxed);
-                detectDeviceRaylib(focused);
                 const bool wantCapture = focused && !menu; // the F1 menu needs the pointer
                 if (mouseOn && wantCapture != captured)
                 {
@@ -370,6 +416,8 @@ namespace host_input
                                                                      : "let go (focus lost)");
                     skipDeltas = 2; // the jump to / from the window's middle is not a move
                 }
+                // Dec 14 (v1.0.10): after the capture change (it was before it, so the jump counted as a mouse move)
+                detectDeviceRaylib(focused, (captured || !mouseOn) && skipDeltas == 0 && !menu);
                 if (!focused || menu)
                 {
                     for (auto &b : g_mouseButtons)
@@ -461,7 +509,7 @@ namespace host_input
             for (size_t k = 0; k < g_keys.size(); ++k)
             {
                 const bool now = g_keys[k].load(std::memory_order_relaxed);
-                keyboardUsed |= now && !lastKeys[k];
+                keyboardUsed |= now && !lastKeys[k] && !hotkeyNotGameInput(static_cast<int>(k)); // Dec 14: not F1 etc. (&& stops at the first false)
                 lastKeys[k] = now;
             }
             for (size_t b = 0; b < 3; ++b)
@@ -480,6 +528,9 @@ namespace host_input
                 const bool usedBefore = padUsed;
                 for (int b = 0; b < kButtons; ++b)
                     padUsed |= now.buttons[static_cast<size_t>(b)] && !was.buttons[static_cast<size_t>(b)];
+                for (int b = 0; b < kButtons; ++b)
+                    if (now.buttons[static_cast<size_t>(b)])
+                        g_padActiveMs.store(steadyMs(), std::memory_order_relaxed);
                 for (int a = 0; a < 4; ++a)
                     padUsed |= std::fabs(now.axes[static_cast<size_t>(a)]) > 0.5f && std::fabs(was.axes[static_cast<size_t>(a)]) <= 0.5f;
                 if (padUsed && !usedBefore)

@@ -648,13 +648,23 @@ if(WIN32 AND PS2X_WINDOW_ICON AND EXISTS "${PS2X_WINDOW_ICON}")
     set(PS2X_PRODUCT_NAME "" CACHE STRING "the program's name in its file details (Windows)")
     set(PS2X_ICON_RC_TEXT "GLFW_ICON ICON \"${PS2X_WINDOW_ICON_PATH}\"\n")
     if(PS2X_PRODUCT_NAME)
+        # Dec 14 (v1.0.10): the number comes from tek_version.h (it said 1.0.4.0 since v1.0.4, so Windows' hang and
+        # crash reports showed the wrong version)
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/runtime/tek_version.h" _tekVersionLine REGEX "kVersion = ")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/runtime/tek_version.h")
+        if(_tekVersionLine MATCHES "v([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+            set(PS2X_FILE_VERSION "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},0")
+            set(PS2X_FILE_VERSION_TEXT "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}.0")
+        else()
+            message(FATAL_ERROR "tek_version.h: no vX.Y.Z in kVersion")
+        endif()
         string(APPEND PS2X_ICON_RC_TEXT
-            "1 VERSIONINFO\nFILEVERSION 1,0,4,0\nPRODUCTVERSION 1,0,4,0\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
+            "1 VERSIONINFO\nFILEVERSION ${PS2X_FILE_VERSION}\nPRODUCTVERSION ${PS2X_FILE_VERSION}\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n"
             "  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n"
             "      VALUE \"CompanyName\", \"TeKComps\"\n"
             "      VALUE \"FileDescription\", \"${PS2X_PRODUCT_NAME}\"\n"
             "      VALUE \"ProductName\", \"${PS2X_PRODUCT_NAME}\"\n"
-            "      VALUE \"FileVersion\", \"1.0.4.0\"\n      VALUE \"ProductVersion\", \"1.0.4.0\"\n"
+            "      VALUE \"FileVersion\", \"${PS2X_FILE_VERSION_TEXT}\"\n      VALUE \"ProductVersion\", \"${PS2X_FILE_VERSION_TEXT}\"\n"
             "    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n")
     endif()
     # TeKComps (Dec 9, v1.0.3, found testing a data folder named in two alphabets): the program runs with UTF-8 as its

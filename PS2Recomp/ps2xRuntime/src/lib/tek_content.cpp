@@ -299,7 +299,7 @@ namespace tek_content
                 emitLine(t, lines[i].end);
             }
             char text[200];
-            std::snprintf(text, sizeof(text), "%d movies and %d trailers added, %d missing trailers left out, %d unlock rules dropped",
+            std::snprintf(text, sizeof(text), "%d movies and %d trailers added, %d trailers left out (named in the disc's list, their files are not on the disc: normal), %d unlock rules dropped",
                           movies, trailers, dropped, unlocks);
             report = text;
             return out;

@@ -48,7 +48,7 @@ credits and share your source too.
 > | Card | What it sets | Why |
 > |---|---|---|
 > | AMD | Direct3D 11, Copy, 3x, HD textures **on** | tested on a Radeon RX 9070 XT |
-> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA the HD step made wrong pictures (v1.0.8 checks every picture: clean on an RTX 5070, about half left out) |
+> | NVIDIA | Direct3D 11, Copy, 3x, HD textures **OFF** | on NVIDIA the HD step made wrong pictures (v1.0.8 checks every picture: clean on an RTX 5070, about half left out; v1.0.10 makes wrong ones again, not tested on NVIDIA yet) |
 > | Intel | Direct3D 11, Copy, 2x, HD textures on | the safest settings; not played on a real Intel card yet |
 >
 > **Changing them:** everything can be changed in F1 > Graphics. Higher resolution, HD textures and extras cost more
@@ -70,14 +70,26 @@ credits and share your source too.
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
-> **v1.0.9: Slaughter mode's "zebra stripes" in widescreen are fixed** (16:9 and 21:9, every graphics card): the
-> widescreen HUD fit squeezed the full-screen Slaughter effect like a piece of the HUD. Thanks to ZeNamina for the logs
-> ([what's new and what was tested](../../releases/tag/v1.0.9)).
+> **v1.0.10: no more black shapes on the road, the level movies have sound, and updating is easy and fast now.**
+> With the HD textures on, the street at the start of the first mission had black D and U shapes all over it, on
+> every graphics card: setup made 260 HD textures from the wrong disc picture. Fixed (those 260 are now made from
+> what the game really shows, after you've played past them once). The CGI movie before each level
+> played silent on every graphics card: fixed. A new version brings over your saves, settings and HD textures by
+> itself (no disc image needed) and keeps the compiler, so later updates build in a few minutes. The first start with
+> Vulkan + FSR + frame generation no longer looks like a crash (it's a 25 s wait, once). F1 > Controls: "Mouse look"
+> and "Keyboard plays as" work right away. Plus fixes for a picture that stopped changing on slow graphics and for
+> button pictures that jumped between keyboard and controller
+> ([what's new, a guide to every setting, and what was tested](../../releases/tag/v1.0.10)).
 >
-> **NVIDIA + HD textures:** v1.0.8 checks every HD picture against the game's own; a player on an RTX 5070 confirmed
-> the textures are clean. On that card about half the HD pictures were left out (they show the normal texture), so
-> **NVIDIA still starts with HD textures off**. To try HD on NVIDIA: update your driver, let the game build again with
-> the HD look (or hold Shift while starting), then F1 > Graphics > HD textures ON. More in [#3](../../issues/3).
+> **NVIDIA + HD textures:** every HD picture is checked against the game's own (since v1.0.8); a player on an RTX 5070
+> confirmed the textures are clean, but about half the HD pictures were left out there (they show the normal
+> texture). v1.0.10 makes the HD pictures in batches and makes wrong ones again instead of leaving them out. That is
+> **not tested on an NVIDIA card yet**, so **NVIDIA still starts with HD textures off**. To try HD on NVIDIA: update
+> your driver, hold Shift while starting to build again with the HD look, then F1 > Graphics > HD textures ON.
+> Please tell me how it looks in [#3](../../issues/3), with the setup log.
+>
+> **v1.0.9 fixed Slaughter mode's "zebra stripes" in widescreen** (16:9 and 21:9, every graphics card). Thanks to
+> ZeNamina for the logs ([what's new and what was tested](../../releases/tag/v1.0.9)).
 >
 > **v1.0.7 fixed a crash after about 15 minutes of play** (at a level load, on every graphics card: the game ran out
 > of memory for its threads), **counts a game that stops on an error as a crash** (crash note, Safe mode offer;
@@ -105,18 +117,34 @@ credits and share your source too.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.9-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.10-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
-4. It asks before downloading the Zig compiler (about 100 MB, MIT license, from pypi.org; removed after the build),
-   then builds the game from your copy, once (10 to 20 minutes on a 16-thread CPU).
+4. It asks before downloading the Zig compiler (about 100 MB, MIT license, from pypi.org), then builds the game from
+   your copy, once (10 to 20 minutes on a 16-thread CPU). The compiler and the compiled parts are kept (about 1.7 GB)
+   so updates build in a few minutes; with less than 10 GB free on the drive they are removed instead.
 5. It asks whether to make the **HD look** too (recommended): HD textures for the levels and the HD intro, made from
-   your disc on your graphics card (downloads Real-ESRGAN 45 MB + texconv 1 MB from github.com; adds about 6 minutes on
-   a fast graphics card, longer on slower ones, once). The PC key pictures and HD fonts are made either way. After that it starts straight into the game.
-   Hold **Shift** while starting it to build again (or to add the HD look later).
+   your disc on your graphics card (downloads Real-ESRGAN 45 MB + texconv 1 MB from github.com; adds about 10 minutes
+   on a fast graphics card, longer on slower ones, once; every HD picture is checked). The PC key pictures and HD
+   fonts are made either way. After that it starts straight into the game.
+   Hold **Shift** while starting it to build again from your disc image: that also makes the HD textures again (or
+   adds the HD look later).
 
 Or use **[RecompLauncher](https://recomplauncher.com)**: drop in your disc image and press Play.
+
+**Updating to a new version** (your saves and settings stay):
+- **Zip:** unzip the new version into its own folder next to your old one and start its `TeKComps Punisher.exe`. It
+  finds your earlier folder and offers to bring over your saves, settings, achievements, screenshots, game files and
+  HD textures, then builds from them: no disc image needed, and your old folder isn't changed (delete it once the new
+  version works for you). Or unzip it over your old folder: it sees the update and builds again from the game files
+  kept from your disc.
+- **RecompLauncher:** update as usual. It builds the game again once, from the copy of your disc image it keeps.
+- The HD textures aren't made again when the new version makes them the same way (v1.0.10 only takes out the 260
+  that were wrong); a pack that is missing pictures is made again. A failed update keeps your old version playable, and if a build stops partway the next start offers to
+  finish it.
+- How long: the update to v1.0.10 from v1.0.9 or older took 12 minutes on my 16-thread PC (it downloads the compiler once
+  more, 98 MB, and compiles everything once). From then on an update only compiles what changed.
 
 Everything stays in the game's folder (`recompdata\`), or in RecompLauncher's data folder. Nothing is written to
 AppData, Documents or the registry, and no admin rights are needed. To uninstall, delete the folder (copy
@@ -146,12 +174,12 @@ flowchart LR
 ```
 
 Since v1.0.2 the main settings (window, picture shape, V-Sync, field of view, resolution, mouse and more) are also on
-the game's page in RecompLauncher, and an update builds the game again from the files kept from your disc, without
-asking for the disc image again.
+the game's page in RecompLauncher, and an update builds the game again from the copy of your disc image it keeps,
+without asking for it again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.9 |
+| | PlayStation 2 | TeKComps Punisher v1.0.10 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -164,6 +192,7 @@ asking for the disc image again.
 | Achievements | - | 18, with a pop-up, kept on your PC |
 | Settings | in-game options | the F1 menu in the game (it pauses) and a settings window before the game (`--settings`) |
 | Extras | - | optional "Unlock all bonus content", skip the intro movie, mute/pause in the background, F12 screenshots, FPS counter, picture filters (CRT, color help) |
+| Updating | - | a new version brings over your saves, settings and HD textures and builds from the game files it kept: no disc image needed |
 
 ## The settings
 
@@ -194,8 +223,13 @@ The achievement pop-up (badge blanked for the same reason):
 
 ## Every setting
 
-The same rows are in the F1 menu and in the settings window. "Next start" settings apply when the game starts again.
-Everything is kept in `recompdata\game\settings.toml`.
+The same rows are in the F1 menu and in the settings window. Everything is kept in `recompdata\game\settings.toml`.
+
+**These apply at the next start** (F1 shows "restart to apply" after a change): Window, Monitor, VSync, Refresh rate,
+TeK splash, Game clock, Graphics API, Picture path, Safe mode, Internal resolution, HD textures, HD level textures,
+Picture output, FSR 4 upscaling, Frame generation, Skip the intro movie and Unlock all bonus content. **Everything
+else works right away**, since v1.0.10 also Mouse look and Keyboard plays as. What each graphics setting can break
+and how to fix it: the [v1.0.10 release notes](../../releases/tag/v1.0.10).
 
 | Page | Setting | What it does | Default |
 |---|---|---|---|
@@ -216,23 +250,23 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Performance | Frame rate lock | 30: a new picture every 1/30 s, evenly spaced | Off (up to 60) |
 | Performance | Game clock | 120 Hz is a test: gameplay can't hold it yet | 60 Hz |
 | Graphics | Graphics API | PCSX2's renderer on Direct3D 11 or Vulkan (they look and run the same here) | Direct3D 11 |
-| Graphics | Picture path | Copy (through the CPU, tested longest) or Direct (PCSX2 shows the picture itself, less lag) | Copy |
-| Graphics | Safe mode | The simplest graphics (Direct3D 11, Copy, 2x, no HD, no extras) for when the picture looks broken; your other settings are kept | Off |
+| Graphics | Picture path | Copy (through the CPU, tested longest) or Direct (PCSX2 shows the picture itself, less lag). FSR 4, frame generation and the Picture filter need Copy | Copy |
+| Graphics | Safe mode | The simplest graphics (Direct3D 11, Copy, 2x, no HD, no extras, plain scaling with no sharpening) for when the picture looks broken or the game crashes; your other settings are kept | Off |
 | Graphics | Internal resolution | 2x to 8x the PS2's 640 x 448 (for 6x and 8x set Picture path to Direct) | 3x (1920 x 1344) |
-| Graphics | HD textures | Sharp HD fonts and HUD (made from your disc at setup); Off = the game's own look, with the PC key pictures kept | On |
+| Graphics | HD textures | Sharp HD fonts and HUD (made from your disc at setup); Off = the game's own look, with the PC key pictures kept | On (Off on NVIDIA) |
 | Graphics | HD level textures | Sharper walls, signs and floors (made from your disc at setup with the HD option); Off = HD fonts and HUD only | On |
 | Graphics | Low latency | At most one frame waits for the screen, so the game answers sooner | On |
 | Graphics | Picture output | Vulkan: TeKComps' own output, needed for FSR 4 and frame generation | Normal |
 | Graphics | FSR 4 upscaling | AMD's AI upscaler (needs Picture output Vulkan, Picture path Copy) | Off |
-| Graphics | Frame generation | 120 pictures a second from the game's 60, about 3 ms more lag (turns the Vulkan output on) | Off |
+| Graphics | Frame generation | AMD only: 120 pictures a second from the game's 60, about 3 ms more lag (turns the Vulkan output on). With FSR 4 the first start of a new version takes about 25 s, once | Off |
 | Controls | Mouse sensitivity | How far the view turns for the same mouse move | 1.25 |
 | Controls | Aim sensitivity | While aiming (right click): this times the mouse sensitivity | 0.60 |
 | Controls | Invert mouse Y | Moving the mouse forward looks down | Off |
 | Controls | Aim | Toggle (a click turns aiming on or off, the game's own way) or Hold | Toggle |
 | Controls | Mouse acceleration | Always off: the mouse is read raw | Off |
-| Controls | Mouse look | Camera (the mouse turns Frank's own aim, 1:1) or Stick (acts as the right stick) | Camera |
+| Controls | Mouse look | Camera (the mouse turns Frank's own aim, 1:1) or Stick (acts as the right stick). Works right away | Camera |
 | Controls | Controller vibration | Player 1's controller vibrates | On |
-| Controls | Keyboard plays as | Which player the keyboard and mouse control | Player 1 |
+| Controls | Keyboard plays as | Which player the keyboard and mouse control (Nobody = the keyboard does nothing). Works right away | Player 1 |
 | Controls | Keys | Set or add keys for every PS2 button (see below) | see below |
 | Audio | Volume | The game's own volume (not Windows') | 100% |
 | Audio | Mute in background | Silent while another window is in front | Off |
@@ -254,7 +288,7 @@ Everything is kept in `recompdata\game\settings.toml`.
 | Quick kill (Square) | F | | D-pad left / right | 3 / 4 |
 | Slaughter (Triangle) | Q | | Pause (Start) | Enter, Esc |
 | Circle | X | | Select | Tab |
-| Grenade (L1) | G | | L3 | Left Shift, middle click |
+| Second gun / grenade (L1) | G | | L3 | Left Shift, middle click |
 | Crouch (L2) | C | | Dive (R2) | Space |
 | **F1** | the settings menu | | **F12** | screenshot |
 
@@ -274,15 +308,42 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
-- **Tested only on AMD (Radeon RX 9070 XT).** NVIDIA GPUs are not tested yet (players have reported crashes and no
-  cutscene sound on RTX 3060/5070 (the level movies have no sound on every card, AMD too: being fixed next); the freeze at the first interrogation was found and fixed in v1.0.4, on every
-  graphics card). v1.0.4 restarts the renderer when the graphics driver drops out and logs freezes; if you still
-  have a problem, please report it (see Reporting a bug).
+- **Still open in v1.0.10:** 260 HD textures (the road and the others that were wrong before) show the normal
+  texture until you've played past them once: the game makes their HD picture after you close it, so they are HD
+  from the next start. HD textures start off on NVIDIA until a player confirms the new batches fill in every
+  picture (below). "IOP module arena exhausted" lines in the log on an RTX 3070 (not seen on AMD; the cause isn't
+  known yet). A short hitch the first time some effects show (the graphics card builds its shaders once). DualSense
+  (PS5) controller vibration doesn't work yet. Some F1 settings still need a restart (they say so).
+- **Fixed in v1.0.10:**
+  - **Black shapes on the road** (the street at the start of the first mission, and about 260 other textures) with
+    the HD textures on, on every graphics card. Setup makes the HD textures from your disc, and its list named the
+    wrong disc picture for 260 of them, or one with empty parts: the road got a see-through stone piece with a U
+    shape. The HD check compared each HD picture with that same wrong picture, so it didn't catch it. The game now
+    saves what it really shows and makes those 260 from that after you close it. When you update, they are taken out
+    of your HD textures right away, so you don't need to make the HD textures again.
+  - **Level movies had no sound** (the CGI movie before each level, on every graphics card). The sound chip's "busy"
+    flag was never cleared, so the movie's sound program was still starting up when the movie began. Every level
+    movie has sound now.
+  - **The first start with Vulkan + FSR + frame generation looked like a crash** (exit code 0xCFFFFFFF). It was a
+    wait of about 25 s while the graphics driver builds its shaders, once for each new version; Windows no longer
+    calls the game "Not responding". Wait for it: the next starts take under a second.
+  - **The picture could stop changing on slow graphics** (a Radeon 890M report) while the game kept running. Not
+    tested on a real 890M: please tell me if it's gone.
+  - **Button pictures jumped between keyboard and controller** after you clicked back into the window, closed the F1
+    menu or pressed an F-key, Print Screen, Pause or the Windows key.
+  - Safe mode also turns off the sharpening filter. Crash reports keep the start of a big log (version, PC,
+    settings). The log lists each graphics card once, with each screen's real size, refresh rate and scaling.
+- **Tested only on AMD (Radeon RX 9070 XT).** NVIDIA GPUs are not tested yet (players have reported crashes on RTX
+  3060/5070; the freeze at the first interrogation was found and fixed in v1.0.4, on every graphics card). v1.0.4
+  restarts the renderer when the graphics driver drops out and logs freezes; if you still have a problem, please
+  report it (see Reporting a bug).
 - **NVIDIA + HD textures:** on an RTX 5070 Laptop (v1.0.6, newest driver 621.47) HD textures broke most textures and
   dropped the frame rate to single digits; without HD the game ran well. **From v1.0.7 NVIDIA cards start with HD
   textures off.** v1.0.8: the cause was found on an RTX 3070 (the HD step on the player's PC crashed the graphics card
   on driver 617.42 and made wrong pictures); every HD picture is now checked. Confirmed clean on an RTX 5070 (Dec 11), but about
-  half the HD pictures are left out there (they show the normal texture); HD still starts off on NVIDIA.
+  half the HD pictures are left out there (they show the normal texture). v1.0.10: the HD step works in batches of
+  300 pictures and makes wrong ones again (after a short pause, then in smaller pieces, then with a second model)
+  instead of leaving them out. Not tested on an NVIDIA card yet, so HD still starts off on NVIDIA.
 - **NVIDIA: graphical glitches** have been reported on RTX 4090s (v1.0.5, drivers 621.xx). The logs showed no error,
   and the cause is still unknown. Please send a **screenshot** of the glitch with your newest
   log; say if they go away with **F1 > Graphics > Picture path: Direct** or in **Safe mode** (F1 > Graphics > Safe
@@ -302,8 +363,9 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   cutscene, before you have control), the picture drops to about 42-55 fps for a couple of seconds: three pauses of
   about a quarter of a second while the game loads the rest of the level. Gameplay after it is a steady 60. It's in
   every version so far and isn't caused by the HD textures; a fix is planned.
-- During an interrogation, the tip box and the method wheel show controller stick pictures (the tip text itself says
-  the keys: W and S to interrogate, W A S D to pick a method). Key pictures are planned.
+- During an interrogation, the method wheel can still show controller stick pictures. Since v1.0.10 the tip box no
+  longer shows one while you play with the keyboard (the tip text says the keys: W and S to interrogate, W A S D to
+  pick a method). Key pictures are planned.
 - **New in v1.0.5:** your PC gets the same HD look as the developer's: PC key pictures instead of PlayStation buttons,
   HD fonts, HD level textures (about 3,720 of them) and the HD intro, all made from your own disc during setup.
   **Esc** no longer closes the game (it's Back). **The intro always plays** to the end (before, a load hiccup could
@@ -352,8 +414,8 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   the game's own texture the first time and are HD from the next start.
 - FSR 4 and frame generation were tested only on an AMD Radeon RX 9070 XT; other GPUs are untested.
 - Tested on one PC (Windows 11, 16 threads). Please report what happens on yours.
-- Not tested yet inside RecompLauncher itself (its Easy Setup and "prepare" steps). If something goes wrong
-  there, please report it.
+- Players install and update it through RecompLauncher, but I don't test each release inside RecompLauncher
+  myself (its Easy Setup and "prepare" steps). If something goes wrong there, please report it.
 - CHD files made with MAME's chdman (v5) are not tested yet. Our test CHD and ISO work.
 - Windows SmartScreen or an antivirus may warn about the program because it is not code-signed. It is built from
   the public source here; you can check the download against `SHA256SUMS.txt`.
@@ -431,7 +493,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.9 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.10 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

@@ -4,6 +4,8 @@
 #include "../iop_emulator_const.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <string>
 
 namespace ps2x::iop::detail
 {
@@ -769,6 +771,22 @@ namespace ps2x::iop::detail
                 return id;
         }
         return 0;
+    }
+
+    std::string IopKernel::describeThread(int id) const
+    {
+        const auto it = m_threads.find(id);
+        if (it == m_threads.end())
+            return "thread " + std::to_string(id) + " not found";
+        static const char *const kStates[] = {"Dormant", "Ready", "Running", "Sleep", "Delay", "Semaphore", "EventFlag",
+                                              "Suspended", "Dead"};
+        const IopThread &t = it->second;
+        const unsigned st = static_cast<unsigned>(t.state);
+        char text[200];
+        std::snprintf(text, sizeof(text), "thread %d %s, priority %u, pc 0x%x, ra 0x%x, wait id %d, current %s", id,
+                      st < 9u ? kStates[st] : "?", t.priority, t.cpu.pc, t.cpu.gpr[31], t.waitId,
+                      m_currentThread == &t ? "yes" : "no");
+        return text;
     }
 
     void IopKernel::terminateThreadsInRange(uint32_t base, uint32_t size)

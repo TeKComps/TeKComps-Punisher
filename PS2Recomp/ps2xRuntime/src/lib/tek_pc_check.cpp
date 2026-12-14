@@ -106,6 +106,22 @@ namespace tek_pc
 
         using CreateFactory1Fn = HRESULT(WINAPI *)(REFIID, void **);
 
+        // a screen's scaling from its DPI (96 = 100%); 100 when Windows doesn't say (older Windows)
+        unsigned monitorScaling(HMONITOR monitor)
+        {
+            using GetDpiForMonitorFn = HRESULT(WINAPI *)(HMONITOR, int, UINT *, UINT *);
+            static const auto fn = []
+            {
+                HMODULE shcore = LoadLibraryW(L"shcore.dll");
+                return shcore ? reinterpret_cast<GetDpiForMonitorFn>(reinterpret_cast<void *>(GetProcAddress(shcore, "GetDpiForMonitor")))
+                              : nullptr;
+            }();
+            UINT x = 96, y = 96;
+            if (!fn || !monitor || FAILED(fn(monitor, 0 /*MDT_EFFECTIVE_DPI*/, &x, &y)) || x == 0u)
+                return 100u;
+            return (x * 100u + 48u) / 96u;
+        }
+
         std::vector<Adapter> listAdapters()
         {
             std::vector<Adapter> out;
@@ -143,7 +159,23 @@ namespace tek_pc
                     o->GetDesc(&od);
                     char line[256];
                     const RECT &r = od.DesktopCoordinates;
-                    std::snprintf(line, sizeof(line), "%s %ldx%ld", narrow(od.DeviceName).c_str(), r.right - r.left, r.bottom - r.top);
+                    // Dec 14 (v1.0.10): the check runs before the game is scaling-aware, so with Windows scaling at
+                    // 150% these coordinates were 1280x720 on a 1920x1080 screen. The screen's real mode comes from
+                    // EnumDisplaySettings; the scaling is real size / these coordinates (or the screen's DPI).
+                    const long logicalW = r.right - r.left, logicalH = r.bottom - r.top;
+                    DEVMODEW dm{};
+                    dm.dmSize = sizeof(dm);
+                    if (EnumDisplaySettingsW(od.DeviceName, ENUM_CURRENT_SETTINGS, &dm) && dm.dmPelsWidth > 0u && logicalW > 0)
+                    {
+                        unsigned scaling = static_cast<unsigned>((dm.dmPelsWidth * 100u + static_cast<unsigned long>(logicalW) / 2u) /
+                                                                 static_cast<unsigned long>(logicalW));
+                        if (scaling <= 101u)
+                            scaling = monitorScaling(od.Monitor);
+                        std::snprintf(line, sizeof(line), "%s %lux%lu at %lu Hz, Windows scaling %u%%", narrow(od.DeviceName).c_str(),
+                                      dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, scaling);
+                    }
+                    else
+                        std::snprintf(line, sizeof(line), "%s %ldx%ld", narrow(od.DeviceName).c_str(), logicalW, logicalH);
                     std::string s = line;
                     IDXGIOutput6 *o6 = nullptr;
                     if (SUCCEEDED(o->QueryInterface(__uuidof(IDXGIOutput6), reinterpret_cast<void **>(&o6))) && o6)
@@ -160,7 +192,19 @@ namespace tek_pc
                     ad.screens.push_back(s);
                     o->Release();
                 }
-                out.push_back(ad);
+                // Dec 14 (v1.0.10): Windows can list one graphics card twice (the Radeon 890M handheld: once with its
+                // screen, once without): one line per card, with the screens of both
+                bool merged = false;
+                for (Adapter &seen : out)
+                    if (seen.gpu.vendor == ad.gpu.vendor && seen.gpu.device == ad.gpu.device && seen.gpu.name == ad.gpu.name &&
+                        seen.software == ad.software)
+                    {
+                        seen.screens.insert(seen.screens.end(), ad.screens.begin(), ad.screens.end());
+                        merged = true;
+                        break;
+                    }
+                if (!merged)
+                    out.push_back(ad);
                 a->Release();
             }
             factory->Release();
@@ -526,8 +570,9 @@ namespace tek_pc
             wchar_t loc[LOCALE_NAME_MAX_LENGTH] = {}, dec[8] = {};
             GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH);
             GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, dec, 8);
-            std::fprintf(stderr, "[pc] screen scaling %u%%, language %s, decimal mark \"%s\"\n", dpi * 100 / 96, narrow(loc).c_str(),
-                         narrow(dec).c_str());
+            // Dec 14: before the game is scaling-aware Windows answers 96 (100%) here; each screen line above has its own
+            std::fprintf(stderr, "[pc] scaling (system, before the game window): %u%%, language %s, decimal mark \"%s\"\n",
+                         dpi * 100 / 96, narrow(loc).c_str(), narrow(dec).c_str());
         }
 
         logHookedPrograms("at start");

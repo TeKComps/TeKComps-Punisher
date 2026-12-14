@@ -414,6 +414,39 @@ void tek_yesNoBox(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_tekYesNoBox(rdram, ctx, runtime);
 }
 
+// Dec 14 (v1.0.10): the interrogation box draws a controller stick picture in its middle (int_analog_center / left /
+// right / up / down.tga, handles at 0x42C928-0x42C948, loaded by the HUD init at 0x122854). With keyboard words on
+// (the player uses the keyboard / mouse) that picture is left out; the box, the chosen side's highlight and the four
+// method names stay, and the line above already names the keys. 0x19B980 = the game's "draw a whole picture"
+// (handle, x, y, ...); the widget's stick picture is its only call with the return address 0x122408 (the widget
+// 0x121A70-0x122424 draws it last). Found by the PUNISHER FABLE session reading SLUS_208.64. TEK_INTERROGATION_STICK=1
+// keeps the picture.
+PS2Runtime::RecompiledFunction g_tekDrawPicture = nullptr;
+void tek_drawPicture(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    static const bool keepStick = [] { const char *v = std::getenv("TEK_INTERROGATION_STICK"); return v && *v == '1'; }();
+    if (!keepStick && getRegU32(ctx, 31) == 0x00122408u && ps2_text_swaps::pcWordsWanted())
+    {
+        const uint32_t handle = GPR_U32(ctx, 4);
+        for (uint32_t addr : {0x0042C928u, 0x0042C930u, 0x0042C938u, 0x0042C940u, 0x0042C948u})
+        {
+            const uint8_t *p = getMemPtr(rdram, addr);
+            uint32_t stick = 0;
+            if (p)
+                std::memcpy(&stick, p, 4);
+            if (p && stick == handle)
+            {
+                static int s_said = 0;
+                if (s_said++ < 3)
+                    std::cerr << "[interrogation] the controller stick picture is left out (keyboard words)" << std::endl;
+                ctx->pc = getRegU32(ctx, 31); // return to the caller without drawing
+                return;
+            }
+        }
+    }
+    g_tekDrawPicture(rdram, ctx, runtime);
+}
+
 void tek_strtod(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
 {
     ctx->pc = getRegU32(ctx, 31); // return to the caller (see tekReturnFirst above: why every native handler does this)
@@ -1944,6 +1977,10 @@ namespace
         runtime.replaceFunction(0x0022EFC0u, tek_calloc); // the number code's memory (the interrogation freeze fix)
         if ((g_tekYesNoBox = runtime.lookupFunction(0x001D5A30u)))
             runtime.replaceFunction(0x001D5A30u, tek_yesNoBox); // save questions start on YES (tek_yesNoBox)
+        if ((g_tekDrawPicture = runtime.lookupFunction(0x0019B980u)))
+            runtime.replaceFunction(0x0019B980u, tek_drawPicture); // the interrogation stick picture (tek_drawPicture)
+        else
+            std::cerr << "[interrogation] the picture routine 0x19B980 was not found: the stick picture stays" << std::endl;
         g_tekListDraw = runtime.lookupFunction(0x00261590u);
         if (g_tekListDraw)
             runtime.replaceFunction(0x00261590u, tek_listDraw);
@@ -1978,7 +2015,9 @@ namespace
         // tools/make_mmi_fix_overrides.py): Bink's YUV->RGB kernels (movie colors) and five prot3w users.
         if (const char *e = std::getenv("TEK_MMI_FIX"); !(e && *e == '0'))
             std::cout << "[tekcomps] MMI fixes: " << tekRegisterMmiFixes(runtime) << " table entries" << std::endl;
-        if (ps2_mouse_look::cameraMode())
+        // v1.0.10 (Fable's review): installed whenever mouse look is allowed, not only when it starts in Camera mode:
+        // F1 can switch Stick -> Camera while the game runs (the wrappers pass through while take() says no)
+        if (ps2_mouse_look::allowed())
         {
             g_tekAimUpdate = runtime.lookupFunction(0x0014DDB0u); // after the MMI fixes: wrap whichever copy is live
             g_tekCameraUpdate = runtime.lookupFunction(0x001024B0u);
@@ -1989,7 +2028,7 @@ namespace
                 runtime.replaceFunction(0x0014DDB0u, tek_aimUpdate);
                 runtime.replaceFunction(0x001024B0u, tek_cameraUpdate);
             }
-            std::cout << "[tekcomps] mouse look: " << (g_tekAimUpdate ? "camera (the game's own aim angles)" : "stick (aim update not found)")
+            std::cout << "[tekcomps] mouse look: " << (g_tekAimUpdate ? (ps2_mouse_look::cameraMode() ? "camera (the game's own aim angles; F1 can switch)" : "stick (F1 can switch to camera)") : "stick (aim update not found)")
                       << std::endl;
         }
         // always: the F1 menu can turn widescreen or the field of view on while the game runs (at 4:3 and fov 100 the
@@ -2069,7 +2108,9 @@ namespace
         const std::filesystem::path image = findDisc(paths.elfDirectory);
         if (image.empty())
         {
-            std::cerr << "[tekcomps] no disc image: put your own The Punisher .iso in a disc folder beside the game" << std::endl;
+            // Dec 14 (v1.0.10): normal after setup (it copies the game's files out of the player's own disc image); the
+            // old wording read like an error in every player's log
+            std::cerr << "[tekcomps] disc: the game's files copied out by setup (no .iso needed)" << std::endl;
             return;
         }
         paths.cdImage = image;

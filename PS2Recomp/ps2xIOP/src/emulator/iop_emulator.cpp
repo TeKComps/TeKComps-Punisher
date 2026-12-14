@@ -1239,6 +1239,14 @@ namespace ps2x::iop::detail
             out << "[IOP] module " << module.name << ": ran its new thread(s) " << (totalCycles - start)
                 << " IOP cycles until they blocked"
                 << (kernel.readyThreadInRange(module.base, module.size, loaderPriority) != 0 ? " (cap reached)" : "");
+            // Dec 14 (v1.0.10): where it is when the cap is hit (the level movies' 2nd sound module never blocks):
+            // pc inside the module (base 0x..) = its own wait loop, inside LIBSD = sceSdInit's busy wait
+            if (const int stuck = kernel.readyThreadInRange(module.base, module.size, loaderPriority); stuck != 0)
+            {
+                char where[64];
+                std::snprintf(where, sizeof(where), " | module base 0x%x size 0x%x | ", module.base, module.size);
+                out << where << kernel.describeThread(stuck);
+            }
             log(LogLevel::Info, out.str());
         }
 

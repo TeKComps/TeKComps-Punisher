@@ -4,8 +4,10 @@
 #include <cctype>
 #include <chrono>
 #include <thread>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 
@@ -88,6 +90,36 @@ namespace tek_live
                 .detach();
         }
 
+        // TEK_TEST_LOOK_SWITCH="20,40" (test runs only): flips F1 > Controls > Mouse look (Camera <-> Stick) at those
+        // seconds after start, the way the F1 menu does, and logs it ([livetest]); with TEK_MOUSE_LOOK_TEST the view
+        // turns only while it is Camera
+        void startLookSwitchTest(Values &v)
+        {
+            const char *spec = std::getenv("TEK_TEST_LOOK_SWITCH");
+            if (!spec || !*spec)
+                return;
+            std::vector<double> times;
+            for (const char *p = spec; *p;)
+            {
+                times.push_back(std::atof(p));
+                const char *comma = std::strchr(p, ',');
+                if (!comma)
+                    break;
+                p = comma + 1;
+            }
+            std::thread([&v, times]
+                        {
+                            using namespace std::chrono;
+                            const auto t0 = steady_clock::now();
+                            for (double t : times)
+                            {
+                                std::this_thread::sleep_until(t0 + duration_cast<steady_clock::duration>(duration<double>(t)));
+                                v.mouseLookStick = !v.mouseLookStick.load();
+                                std::fprintf(stderr, "[livetest] %.1f s: mouse look now %s\n", t, v.mouseLookStick.load() ? "stick" : "camera");
+                            } })
+                .detach();
+        }
+
         void setBindingLocked(const char *action, const std::string &text)
         {
             std::lock_guard<std::mutex> lock(g_bindMutex);
@@ -136,6 +168,13 @@ namespace tek_live
             }
             v.aimHold = envOn("TEK_AIM_HOLD");
             {
+                const char *kb = std::getenv("VENDETTA_KEYBOARD");
+                const int player = (kb && *kb) ? std::atoi(kb) : 1;
+                v.keyboardPlayer = (player >= 0 && player <= 4) ? player : 0;
+                const char *look = std::getenv("TEK_MOUSE_LOOK");
+                v.mouseLookStick = look && std::strcmp(look, "stick") == 0;
+            }
+            {
                 const char *ll = std::getenv("TEK_LOW_LATENCY");
                 v.lowLatency = !(ll && ll[0] == '0'); // on by default (TeK, Dec 5)
             }
@@ -169,6 +208,7 @@ namespace tek_live
                 }
             }
             startToggleTest(v);
+            startLookSwitchTest(v);
             return v;
         }
     }

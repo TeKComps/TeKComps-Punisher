@@ -457,6 +457,164 @@ static bool builtByOtherVersion()
     return !now.empty() && !built.empty() && now != built;
 }
 
+// v1.0.10 (TeK, Dec 14: "for users who are updating to new ver make it easy for them")
+// "1.0.9" out of a version line ("TeKComps Punisher 1.0.9 (engine2-src ...)")
+static std::wstring versionNumber(const std::string &line)
+{
+    const size_t p = line.find_first_of("0123456789");
+    if (p == std::string::npos) return L"";
+    const size_t e = line.find_first_not_of("0123456789.", p);
+    const std::string v = line.substr(p, e == std::string::npos ? std::string::npos : e - p);
+    return std::wstring(v.begin(), v.end());
+}
+
+// the earlier build used the HD look (its install.json options)
+static bool builtWithHd(const std::wstring &data)
+{
+    return jsonField(readSmallFile(data + L"\\setup\\install.json"), "hud").rfind("true", 0) == 0;
+}
+
+// v1.0.10 (review E1): the earlier build was made without achievements (--no-achievements): an update keeps that
+static bool builtWithoutAchievements(const std::wstring &data)
+{
+    return jsonField(readSmallFile(data + L"\\setup\\install.json"), "achievements").rfind("false", 0) == 0;
+}
+
+// "1.0.9" < "1.0.10" (each number compared as a number)
+static bool versionLess(const std::wstring &a, const std::wstring &b)
+{
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size())
+    {
+        unsigned long x = 0, y = 0;
+        while (i < a.size() && a[i] != L'.') x = x * 10 + (a[i++] - L'0');
+        while (j < b.size() && b[j] != L'.') y = y * 10 + (b[j++] - L'0');
+        if (x != y) return x < y;
+        ++i;
+        ++j;
+    }
+    return false;
+}
+
+// An earlier version unzipped next to this one (a new version comes as a new folder, TeKComps-Punisher-v<ver>-windows-x64):
+// the newest folder beside this one whose data folder has a finished build and the game files kept from the disc.
+// Not under RecompLauncher (it keeps one data folder for every version) or with --data.
+static std::wstring findEarlierData()
+{
+    wchar_t env[8];
+    if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", env, 8) && env[0] == L'1')
+        return L"";
+    const size_t slash = g_install.find_last_of(L"\\/");
+    if (slash == std::wstring::npos)
+        return L"";
+    const std::wstring parent = g_install.substr(0, slash);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((parent + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return L"";
+    std::wstring best;
+    ULONGLONG bestTime = 0;
+    const std::wstring me = versionNumber(readSmallFile(g_install + L"\\VERSION.txt"));
+    do
+    {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+            continue;
+        const std::wstring dir = parent + L"\\" + fd.cFileName;
+        if (_wcsicmp(dir.c_str(), g_install.c_str()) == 0)
+            continue;
+        const std::wstring data = dir + L"\\recompdata";
+        if (!fileExists(data + L"\\setup\\install.json") || !fileExists(data + L"\\disc\\SLUS_208.64"))
+            continue;
+        // v1.0.10 (review E4): the same or an older version only (a newer one beside this one is not "earlier")
+        const std::wstring was = versionNumber(jsonField(readSmallFile(data + L"\\setup\\install.json"), "version"));
+        if (!was.empty() && !me.empty() && versionLess(me, was))
+            continue;
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!GetFileAttributesExW((data + L"\\setup\\install.json").c_str(), GetFileExInfoStandard, &a))
+            continue;
+        const ULONGLONG t = (static_cast<ULONGLONG>(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
+        if (t > bestTime)
+        {
+            bestTime = t;
+            best = data;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return best;
+}
+
+// Build this version from the game files an earlier build kept (no disc image to choose), with the earlier build's HD
+// choice; from = an earlier version's data folder to bring over first ("" = this folder's own, updated in place).
+static void writeUtf8(HANDLE f, const std::wstring &s); // below
+
+// Tests: TEK_TEST_UPDATE=<file> answers the update boxes Yes and writes the setup command there instead of running it
+// (no window, no build)
+static bool updateTest(std::wstring &file)
+{
+    wchar_t v[1024];
+    const DWORD n = GetEnvironmentVariableW(L"TEK_TEST_UPDATE", v, 1024);
+    if (!n || n >= 1024) return false;
+    file = v;
+    return true;
+}
+
+static bool buildForUpdate(const std::wstring &from)
+{
+    const std::wstring source = from.empty() ? g_data : from;
+    std::vector<std::wstring> args = {L"prepare", L"--data", g_data, L"--allow-download"};
+    if (from.empty()) args.push_back(L"--rebuild");
+    else { args.push_back(L"--import-from"); args.push_back(from); }
+    if (builtWithHd(source)) args.push_back(L"--hud");
+    if (builtWithoutAchievements(source)) args.push_back(L"--no-achievements");
+    if (std::wstring testFile; updateTest(testFile))
+    {
+        HANDLE f = CreateFileW(testFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            writeUtf8(f, L"setup " + joinArgs(args) + L"\r\n");
+            CloseHandle(f);
+        }
+        return false;
+    }
+    std::wstring message;
+    if (!runPrepareWindow(args, message))
+    {
+        MessageBoxW(nullptr, (message + L"\n\nTo build from your disc image instead, hold Shift while starting TeKComps "
+                                        L"Punisher.").c_str(), kTitle, MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    const std::wstring now = versionNumber(readSmallFile(g_install + L"\\VERSION.txt"));
+    // v1.0.10 (review E3): say what really happened to the HD textures (kept, made again, or none)
+    std::vector<std::wstring> came = {L"saves", L"settings"};
+    if (!from.empty())
+    {
+        came.push_back(L"achievements");
+        came.push_back(L"screenshots");
+    }
+    const bool hd = builtWithHd(source);
+    const bool hdKept = hd && !jsonField(readSmallFile(g_data + L"\\setup\\hd-made.json"), "kept_by").empty();
+    if (hdKept) came.push_back(L"HD textures");
+    std::wstring list;
+    for (size_t i = 0; i < came.size(); ++i)
+        list += (i == 0 ? L"" : (i + 1 == came.size() ? L" and " : L", ")) + came[i];
+    MessageBoxW(nullptr, (L"The Punisher " + now + L" is ready.\n\nYour " + list + L" came along." +
+                          std::wstring(hd && !hdKept ? L" The HD textures were made again from your disc (the earlier "
+                                                       L"ones were made another way)." : L"") +
+                          L" What's new: README.md in the TeKComps folder.\n\nSettings: F1 in "
+                          L"the game (controller: Back + Start).").c_str(), kTitle, MB_OK | MB_ICONINFORMATION);
+    return true;
+}
+
+// the update box's line about the compiler: kept since v1.0.10, downloaded again after v1.0.9 and older
+static std::wstring compilerNote(const std::wstring &data)
+{
+    if (GetFileAttributesW((data + L"\\setup\\toolchain").c_str()) != INVALID_FILE_ATTRIBUTES)
+        return L"";
+    return L"\n\nIt downloads the zig compiler again once (98 MB from pypi.org, checked by its SHA-256). From this "
+           L"version on, it is kept for the next updates (about 1.7 GB with the compiled parts; removed if the drive "
+           L"gets low on space).";
+}
+
 static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::wstring> &extra)
 {
     if (game.empty())
@@ -498,7 +656,7 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
     const std::wstring ask = found +
         (haveCompiler ? L"\n\nBuild the game now? It takes a few minutes, only this once."
                       : L"\n\nTo build the game, TeKComps downloads the zig compiler once: 98 MB from pypi.org "
-                        L"(1-3 minutes), checked by its SHA-256 and removed after the build. Then it builds the game: "
+                        L"(1-3 minutes), checked by its SHA-256 and kept for updates (about 1.7 GB with the compiled parts). Then it builds the game: "
                         L"a few minutes, only this once.\n\nDownload the compiler and build now?");
     if (MessageBoxW(nullptr, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES)
         return false;
@@ -953,13 +1111,16 @@ static void offerBugReport(DWORD code)
     if (GetEnvironmentVariableW(L"RECOMPLAUNCHER", env, 8) && env[0] == L'1')
         return;
     wchar_t msg[1024];
-    swprintf(msg, 1024, L"The Punisher closed because of an error (code 0x%08lX).\n\nReport it on GitHub? Yes opens a bug "
+    // Dec 14: only the first sentence differs (adjacent literals join before ?: is read, so the tail is said once)
+    const std::wstring format = std::wstring(code == 0xCFFFFFFFu ? L"The Punisher froze (it stopped responding) and Windows closed it (code 0x%08lX)."
+                                                                 : L"The Punisher closed because of an error (code 0x%08lX).") +
+                       L"\n\nReport it on GitHub? Yes opens a bug "
                        L"report form in your browser with your version, Windows, CPU and graphics card already filled "
                        L"in, and your logs folder with the newest game log selected: drag that log into the form. "
                        L"Nothing is sent until you press Submit on GitHub (a free GitHub account is needed).\n\n"
                        L"Before you report: start again and try Safe mode (offered at the next start, or F1 > Graphics), "
-                       L"and on NVIDIA turn HD textures off. See \"HOW TO PLAY - settings and F1.txt\".",
-             (unsigned long)code);
+                       L"and on NVIDIA turn HD textures off. See \"HOW TO PLAY - settings and F1.txt\".";
+    swprintf(msg, 1024, format.c_str(), (unsigned long)code);
     // TEK_TEST_BUG_REPORT_URL=<file>: no box, the link is written to that file (tests)
     wchar_t testFile[1024];
     const bool test = GetEnvironmentVariableW(L"TEK_TEST_BUG_REPORT_URL", testFile, 1024) > 0;
@@ -1119,7 +1280,8 @@ static int play(const std::vector<std::wstring> &args)
             wchar_t test[8], answer[8] = {};
             const bool quiet = GetEnvironmentVariableW(L"TEK_TEST_BUG_REPORT_URL", test, 8) > 0;
             GetEnvironmentVariableW(L"TEK_TEST_SAFE_ANSWER", answer, 8);
-            const std::wstring msg = L"Last time, The Punisher closed because of an error" + (code.empty() ? L"" : L" (code " + code + L")") +
+            const bool froze = _wcsicmp(code.c_str(), L"0xCFFFFFFF") == 0;
+            const std::wstring msg = std::wstring(froze ? L"Last time, The Punisher froze and Windows closed it" : L"Last time, The Punisher closed because of an error") + (code.empty() ? L"" : L" (code " + code + L")") +
                                      L".\n\nStart in Safe mode this time? Safe mode uses the simplest graphics: Direct3D 11, "
                                      L"2x resolution, no HD textures, no extra effects. Only for this start: your settings "
                                      L"don't change. To keep it on, turn on Safe mode in F1 > Graphics.\n\nYes: Safe mode. "
@@ -1159,6 +1321,42 @@ static int play(const std::vector<std::wstring> &args)
                                FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE)
         {
+            // Dec 14 (v1.0.10): crash reports keep only the last 2 MB of a log (RecompLauncher's report, report
+            // 195322), and the start (version, PC, graphics card, settings) was lost. Over 1.5 MB: its first 200 lines
+            // again at the end. (The game writes into this file itself, so this can only be done once it has ended.)
+            LARGE_INTEGER size{};
+            HANDLE rf = CreateFileW(g_runLog.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (rf != INVALID_HANDLE_VALUE)
+            {
+                if (GetFileSizeEx(rf, &size) && size.QuadPart > 1536 * 1024)
+                {
+                    std::string start(64 * 1024, '\0');
+                    DWORD r = 0;
+                    if (ReadFile(rf, start.data(), (DWORD)start.size(), &r, nullptr) && r)
+                    {
+                        start.resize(r);
+                        size_t end = 0; // just past the 200th line (or all that was read)
+                        for (int lines = 0; lines < 200; ++lines)
+                        {
+                            const size_t nl = start.find('\n', end);
+                            if (nl == std::string::npos)
+                                break;
+                            end = nl + 1;
+                        }
+                        if (end != 0)
+                            start.resize(end);
+                        const std::string before = "\r\n[launcher] this log is over 1.5 MB and reports keep only its end: its first "
+                                                   "200 lines again\r\n";
+                        const std::string after = "[launcher] (end of the repeated start)\r\n";
+                        DWORD w = 0;
+                        WriteFile(f, before.data(), (DWORD)before.size(), &w, nullptr);
+                        WriteFile(f, start.data(), (DWORD)start.size(), &w, nullptr);
+                        WriteFile(f, after.data(), (DWORD)after.size(), &w, nullptr);
+                    }
+                }
+                CloseHandle(rf);
+            }
             wchar_t line[200];
             const ULONGLONG s = (GetTickCount64() - startedAt) / 1000ull;
             // v1.0.7: 0xE0EE0001 = the game's code stopped on an error (tek_pc::kGameStoppedExitCode; was exit 0)
@@ -1166,6 +1364,8 @@ static int play(const std::vector<std::wstring> &args)
                      s / 60ull, s % 60ull, (unsigned long)code, (unsigned long)code,
                      code == 0 ? L": closed normally"
                      : code == 0xE0EE0001u ? L": CRASHED (the game stopped on an error: see logs\\crash-*.txt)"
+                     // Dec 14 (v1.0.10): 0xCFFFFFFF = Windows closed it after it stopped responding (no crash file)
+                     : code == 0xCFFFFFFFu ? L": FROZE (it stopped responding and Windows closed it)"
                      : (code >= 0xC0000000u ? L": CRASHED (a Windows error code)" : L""));
             writeUtf8(f, line);
             CloseHandle(f);
@@ -1260,13 +1460,21 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     if (builtAlready() && !shift && !rebuild && !prepareMode && builtByOtherVersion())
     {
-        const int r = MessageBoxW(nullptr, L"TeKComps Punisher was updated. Build the game again from your disc image "
-                                           L"now? It's needed once for this version's fixes and new pictures (10 to 20 "
-                                           L"minutes). Your saves and settings stay.\n\n(Yes: build now. No: play the "
-                                           L"version built before.)", kTitle, MB_YESNOCANCEL | MB_ICONQUESTION);
+        // v1.0.10: from the game files the last build kept (no disc image), with its HD choice; the HD textures stay
+        // when this version makes them the same way
+        const std::wstring now = versionNumber(readSmallFile(g_install + L"\\VERSION.txt"));
+        const std::wstring msg = L"TeKComps Punisher was updated to " + now + L". Build the game again for this version "
+                                 L"now? It's needed once for this version's fixes.\n\nIt uses the game files kept from "
+                                 L"your disc (no disc image needed). Your saves and settings stay, and the HD textures too when this version "
+                                 L"makes them the same way (else they're made again from your disc)." +
+                                 compilerNote(g_data) + L"\n\nYes: build now (a few minutes). No: play the version built "
+                                 L"before.";
+        std::wstring testFile;
+        const int r = updateTest(testFile) ? IDYES : MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNOCANCEL | MB_ICONQUESTION);
         if (r == IDNO) return play(gameArgs);
         if (r != IDYES) return 0;
-        rebuild = true;
+        if (buildForUpdate(L"")) return play(gameArgs);
+        return 1;
     }
     if (builtAlready() && !shift && !rebuild)
         return play(gameArgs);
@@ -1283,6 +1491,50 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         MessageBoxW(nullptr, L"This TeKComps folder is incomplete (tools\\python is missing). Download it again and "
                              L"unzip all of it.", kTitle, MB_OK | MB_ICONERROR);
         return 1;
+    }
+    // v1.0.10 (Fable's review): the last build stopped partway (closed, or failed after the game program was
+    // replaced): finish it from the game files kept from the disc instead of asking for the disc image again
+    if (!builtAlready() && !shift && !rebuild && game.empty() && fileExists(g_data + L"\\setup\\install.json") &&
+        fileExists(g_data + L"\\disc\\SLUS_208.64"))
+    {
+        const std::wstring msg = L"The last build of The Punisher didn't finish (it was closed, or something went wrong)."
+                                 L"\n\nFinish it now from the game files kept from your disc? No disc image is needed; "
+                                 L"it carries on where it stopped.\n\nYes: finish the build. No: choose your disc image "
+                                 L"and build again.";
+        std::wstring testFile;
+        const int r = updateTest(testFile) ? IDYES : MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (r == IDCANCEL) return 0;
+        if (r == IDYES)
+        {
+            if (buildForUpdate(L"")) return play(gameArgs);
+            return 1;
+        }
+    }
+    // v1.0.10: a new version unzipped into its own folder, with an earlier one beside it: bring the earlier one's
+    // saves, settings, game files and HD textures over and build from them (no disc image, no HD textures made again)
+    if (!builtAlready() && !shift && !rebuild && game.empty() && data.empty())
+    {
+        const std::wstring earlier = findEarlierData();
+        if (!earlier.empty())
+        {
+            const std::wstring was = versionNumber(jsonField(readSmallFile(earlier + L"\\setup\\install.json"), "version"));
+            const std::wstring folder = earlier.substr(0, earlier.size() - std::wstring(L"\\recompdata").size());
+            const std::wstring msg = L"Found your earlier TeKComps Punisher" + (was.empty() ? L"" : L" (" + was + L")") +
+                                     L" in:\n" + folder + L"\n\nBring your saves, settings, achievements, screenshots, game "
+                                     L"files and HD textures over to this version, and build it from them? No disc image "
+                                     L"is needed, and the HD textures aren't made again when this version makes them the "
+                                     L"same way. Your earlier folder is not changed (delete it once this version works "
+                                     L"for you)." + compilerNote(earlier) + L"\n\nYes: bring them over and build (a few "
+                                     L"minutes). No: start fresh with your disc image.";
+            std::wstring testFile;
+            const int r = updateTest(testFile) ? IDYES : MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (r == IDCANCEL) return 0;
+            if (r == IDYES)
+            {
+                if (buildForUpdate(earlier)) return play(gameArgs);
+                return 1;
+            }
+        }
     }
     if (!firstStart(game, rebuild, setupExtra))
         return 1;

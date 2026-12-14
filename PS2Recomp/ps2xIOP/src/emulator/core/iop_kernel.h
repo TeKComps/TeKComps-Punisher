@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
 
 namespace ps2x::iop::detail
 {
@@ -70,6 +71,8 @@ namespace ps2x::iop::detail
         // TeKComps: the id of a Ready / Running thread whose entry is in [base, base + size) and whose priority
         // number is below belowPriority (a higher priority), or 0 when there is none.
         [[nodiscard]] int readyThreadInRange(uint32_t base, uint32_t size, uint32_t belowPriority) const;
+        // Dec 14 (v1.0.10): "thread 12 Ready, priority 30, pc 0x.. ra 0x.., wait id 0" (the level movies' sound module)
+        [[nodiscard]] std::string describeThread(int id) const;
 
         [[nodiscard]] size_t threadCount() const noexcept { return m_threads.size(); }
         // Code run outside any thread (an RPC handler, a SIF command, a module's start) cannot block; the emulator

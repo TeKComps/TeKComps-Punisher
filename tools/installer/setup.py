@@ -589,8 +589,19 @@ def check_game(path):
                              ['The disc image may be incomplete: make it again from your disc.'])
         h = hashlib.sha256(data).hexdigest().upper()
         if h != GAMEDEF['elf_sha256'].upper():
+            # Dec 14 (v1.0.10, log review): say which values are the player's and which TeKComps knows, and what the
+            # difference means (same size = patched or damaged, other size = another version of the program)
+            want_size = GAMEDEF.get('elf_size')
+            if want_size and len(data) == want_size:
+                why = 'it is the right size, so the image was most likely patched or is damaged'
+            elif want_size:
+                why = 'it is a different size, so it is another version of the game program'
+            else:
+                why = 'the image may be patched, damaged or another version'
             raise SetupError('bad-version', 'This is The Punisher (USA), but its game program is different from the '
-                             'one TeKComps knows (%s, %d bytes).' % (h[:16], len(data)),
+                             'one TeKComps knows: %s. Yours: %s (%s bytes). TeKComps knows: %s (%s bytes).'
+                             % (why, h[:16], '{:,}'.format(len(data)), GAMEDEF['elf_sha256'][:16].upper(),
+                                '{:,}'.format(want_size) if want_size else '?'),
                              ['The disc image may be damaged or patched: make it again from your own disc, unpatched '
                               '(a clean copy is 1,990,492,160 bytes, CRC32 778C9170).',
                               'Patched for uncensored interrogations, widescreen or cheats? TeKComps has its own: '
@@ -809,12 +820,25 @@ def already_built(dest, opts):
 
 
 # ---- install steps --------------------------------------------------------------------------------------------------
+ZIG_SAID = {}   # the compiler step and the build step both ask for it: say "already here" once
+
+
 def get_zig(dest, allow_download=True):
     z = TOOLCHAINS['zig']
     tc = setup_dir(dest, 'toolchain', z['folder'])
     exe = os.path.join(tc, *z['exe'].split('/'))
+    # v1.0.10: the compiler is kept after a build (updates build again faster); another version's copy goes
+    top = setup_dir(dest, 'toolchain')
+    if os.path.isdir(top):
+        for d in os.listdir(top):
+            if d.startswith('zig-') and d not in (z['folder'], 'zig-cache'):
+                shutil.rmtree(os.path.join(top, d), ignore_errors=True)
+                shutil.rmtree(os.path.join(top, 'zig-cache'), ignore_errors=True)
+                info('Removed the compiler of an earlier version (%s).' % d)
     if os.path.exists(exe) and os.path.exists(os.path.join(tc, '.complete')):
-        info('The compiler is already here (%s).' % z['name'])
+        if not ZIG_SAID.get(exe):
+            ZIG_SAID[exe] = True
+            info('The compiler is already here (%s): kept from the last build.' % z['name'])
         return exe
     if not allow_download:
         raise SetupError('needs-download', 'Building the game needs the zig compiler: a one-time download of %d MB '
@@ -833,6 +857,7 @@ def get_zig(dest, allow_download=True):
                 emit('progress', done=i, total=len(members), text='Unpacking the compiler: %d of %d files' %
                      (i, len(members)))
     open(os.path.join(tc, '.complete'), 'w').close()
+    ZIG_SAID[exe] = True
     os.remove(whl)   # 100 MB: the unpacked compiler is kept, the download is not
     return exe
 
@@ -886,7 +911,136 @@ def translate(dest):
     return gen
 
 
-def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
+def parse_depfile(path):
+    """The files a make-style dependency file (clang -MD) lists, as written (spaces in names are escaped "\\ ")."""
+    text = open(path, encoding='utf-8', errors='replace').read().replace('\\\r\n', ' ').replace('\\\n', ' ')
+    parts = re.split(r'(?<!\\):\s', text, maxsplit=1)
+    if len(parts) < 2:
+        return []
+    return [t.replace('\\ ', ' ').replace('\\#', '#').replace('$$', '$')
+            for t in re.split(r'(?<!\\)\s+', parts[1].strip()) if t]
+
+
+class ObjCache:
+    """v1.0.10: the compiled parts of the last build, kept in setup\\cache\\obj. A part whose command and source are the
+    same and whose every input (the files clang's -MD list names, and the precompiled header's inputs) has the same
+    content is not compiled again: an update that changes a few files compiles only the parts that read them. Paths are
+    kept relative to the SDK, the generated code, the work folder and the compiler, so a new install folder still
+    matches."""
+
+    def __init__(self, dest, roots, salt):
+        self.dir = setup_dir(dest, 'cache', 'obj')
+        os.makedirs(self.dir, exist_ok=True)
+        self.roots = sorted(((k, self.canon(v)) for k, v in roots.items()), key=lambda kv: -len(kv[1]))
+        self.salt = salt
+        self.hashes = {}
+        self.lock = threading.Lock()
+        self.used = set()
+        self.extra = {}   # the precompiled header's inputs: normalized path -> hash
+        self.hits = 0
+        self.use = True   # False: nothing is taken from the cache (--fresh, or the link failed with cached parts)
+
+    @staticmethod
+    def canon(p):
+        return os.path.normcase(os.path.abspath(p)).replace('\\', '/')
+
+    def norm(self, p):
+        c = self.canon(p)
+        for k, v in self.roots:
+            if c == v or c.startswith(v + '/'):
+                return k + c[len(v):]
+        return c
+
+    def real(self, n):
+        for k, v in self.roots:
+            if n == k or n.startswith(k + '/'):
+                return v + n[len(k):]
+        return n
+
+    def norm_text(self, text):
+        out = text.replace('\\', '/')
+        for k, v in self.roots:
+            out = re.sub(re.escape(v), k, out, flags=re.I)
+        return out
+
+    def file_hash(self, real_path):
+        with self.lock:
+            if real_path in self.hashes:
+                return self.hashes[real_path]
+        try:
+            h = sha256_file(real_path)
+        except OSError:
+            h = None
+        with self.lock:
+            self.hashes[real_path] = h
+        return h
+
+    def inputs(self, depfile):
+        """normalized path -> hash of the files a depfile names (work-folder files left out: the unity file is in the
+        key, the precompiled header in self.extra)"""
+        out = {}
+        for d in parse_depfile(depfile):
+            n = self.norm(d)
+            if n.startswith('{obj}/'):
+                continue
+            out[n] = self.file_hash(self.real(n))
+        return out
+
+    def key(self, cmd, src):
+        h = hashlib.sha256(self.salt.encode())
+        h.update(self.norm_text(subprocess.list2cmdline(cmd)).encode())
+        with open(src, 'rb') as f:
+            h.update(self.norm_text(f.read().decode('utf-8', 'replace')).encode())
+        return h.hexdigest()[:24]
+
+    def paths(self, key):
+        return os.path.join(self.dir, key + '.obj'), os.path.join(self.dir, key + '.json')
+
+    def lookup(self, key):
+        o, m = self.paths(key)
+        with self.lock:
+            self.used.add(key)
+        if not self.use or not (os.path.exists(o) and os.path.exists(m)):
+            return None
+        try:
+            meta = json.load(open(m, encoding='utf-8'))
+            deps, want = meta['inputs'], meta['obj']
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        for n, h in deps.items():
+            if h is None or self.file_hash(self.real(n)) != h:
+                return None
+        # v1.0.10 (review A2): the part itself must be the one stored (cut short or damaged on disk = compiled again)
+        try:
+            if os.path.getsize(o) != want['size'] or sha256_file(o) != want['sha256']:
+                return None
+        except (OSError, KeyError, TypeError):
+            return None
+        with self.lock:
+            self.hits += 1
+        return o
+
+    def store(self, key, depfile):
+        deps = dict(self.extra)
+        deps.update(self.inputs(depfile))
+        o, m = self.paths(key)
+        with open(m + '.part', 'w', encoding='utf-8') as f:
+            json.dump({'inputs': deps, 'obj': {'size': os.path.getsize(o), 'sha256': sha256_file(o)}}, f)
+        os.replace(m + '.part', m)
+
+    def forget_unused(self):
+        n = 0
+        for name in os.listdir(self.dir):
+            if name.split('.', 1)[0] not in self.used:
+                try:
+                    os.remove(os.path.join(self.dir, name))
+                    n += 1
+                except OSError:
+                    pass
+        return n
+
+
+def compile_and_link(dest, gen, jobs, exe_out, allow_download=True, use_cache=True):
     """Compile the generated code with the SDK's exact recipe (build.json) and link it with the prebuilt engine."""
     sdk = os.path.join(ROOT, 'sdk')
     b = json.load(open(os.path.join(sdk, 'build.json'), encoding='utf-8'))
@@ -912,9 +1066,15 @@ def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
     use_pch = ['-Xclang', '-include-pch', '-Xclang', fwd(pch), '-Xclang', '-include', '-Xclang', fwd(hxx)]
     emit('progress', done=0, total=1, text='Compiling the game: preparing (the first time the compiler also '
                                            'prepares its own libraries: a minute or two)')
+    pch_dep = os.path.join(obj, 'pch.d')
     run(cxx + [sub(x) for x in b['pch']['flags']] + [sub(b['gen_include'])] +
         ['-Xclang', '-emit-pch', '-Xclang', '-include', '-Xclang', fwd(hxx), '-x', 'c++-header', '-o', fwd(pch),
-         '-c', fwd(hxx + '.cxx')], what='Preparing the compile', low_priority=True, env=env)
+         '-MD', '-MF', fwd(pch_dep), '-c', fwd(hxx + '.cxx')], what='Preparing the compile', low_priority=True, env=env)
+    # v1.0.10 (review D1): the precompiled header's recipe and the target are in every part's key
+    salt = TOOLCHAINS['zig']['name'] + '|' + json.dumps({'pch': b['pch'], 'target': b['target']}, sort_keys=True)
+    cache = ObjCache(dest, {'{sdk}': sdk, '{gen}': gen, '{obj}': obj, '{zig}': os.path.dirname(zig)}, salt)
+    cache.use = use_cache
+    cache.extra = cache.inputs(pch_dep)
 
     runner = os.path.join(gen, 'src', 'runner')
     files = sorted(fwd(os.path.join(runner, n)) for n in os.listdir(runner)
@@ -929,37 +1089,55 @@ def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
             '/* NOLINTNEXTLINE(bugprone-suspicious-include,misc-include-cleaner) */\n#include "%s"\n\n' % p for p in bl)
         open(u, 'w', encoding='utf-8', newline='\n').write(text)
         jobsl.append((cxx + [sub(x) for x in b['unity']['flags']] + [sub(b['gen_include'])] + use_pch +
-                      ['-o', fwd(u + '.obj'), '-c', fwd(u)], u + '.obj'))
+                      ['-c', fwd(u)], u))
     for s in b['separate']:
-        o = os.path.join(obj, os.path.basename(sub(s['src'])) + '.obj')
         jobsl.append((cxx + [sub(x) for x in s['flags']] + [sub(b['gen_include'])] + use_pch +
-                      ['-o', fwd(o), '-c', sub(s['src'])], o))
+                      ['-c', sub(s['src'])], sub(s['src'])))
+    # v1.0.10: the parts the last build compiled from the same inputs are taken from the cache (ObjCache)
+    keyed = [(cmd, cache.key(cmd, src), src) for cmd, src in jobsl]
+    objs = []
+    queue = []
+    for cmd, k, src in keyed:
+        o = cache.lookup(k)
+        objs.append(o or cache.paths(k)[0])
+        if not o:
+            queue.append((cmd, k, src))
+    if cache.hits:
+        info('%d of %d parts are the same as in the last build: taken from the cache, not compiled again.'
+             % (cache.hits, len(keyed)))
 
-    total = len(jobsl)
+    total = len(queue)
     done = [0]
     errors = []
     lock = threading.Lock()
     t0 = time.time()
-    queue = list(jobsl)
+
+    def compile_one(cmd, k, src):
+        o, _m = cache.paths(k)
+        part = o + '.part'
+        dep = os.path.join(obj, k + '.d')
+        for f in (part, dep):
+            if os.path.exists(f):
+                os.remove(f)
+        run(cmd + ['-MD', '-MF', fwd(dep), '-o', fwd(part)], what='Compiling part %s' % os.path.basename(src),
+            low_priority=True, env=env)
+        os.replace(part, o)
+        cache.store(k, dep)
 
     def worker():
         while True:
             with lock:
                 if not queue or errors:
                     return
-                cmd, o = queue.pop(0)
+                cmd, k, src = queue.pop(0)
             try:
-                if os.path.exists(o):
-                    os.remove(o)
-                run(cmd, what='Compiling part %s' % os.path.basename(o), low_priority=True, env=env)
+                compile_one(cmd, k, src)
             except (SetupError, OSError):
                 # a virus scanner can hold a file for a moment: wait and try that part once more
                 time.sleep(3)
                 try:
-                    if os.path.exists(o):
-                        os.remove(o)
-                    run(cmd, what='Compiling part %s' % os.path.basename(o), low_priority=True, env=env)
-                    info('Part %s compiled on the second try.' % os.path.basename(o))
+                    compile_one(cmd, k, src)
+                    info('Part %s compiled on the second try.' % os.path.basename(src))
                 except (SetupError, OSError) as e:
                     with lock:
                         errors.append(e if isinstance(e, SetupError) else SetupError(
@@ -979,18 +1157,33 @@ def compile_and_link(dest, gen, jobs, exe_out, allow_download=True):
         t.join()
     if errors:
         raise errors[0]
-    info('Compiled %d parts in %s with %d at a time.' % (total, nice_time(time.time() - t0), jobs))
+    if total:
+        info('Compiled %d parts in %s with %d at a time.' % (total, nice_time(time.time() - t0), jobs))
+    gone = cache.forget_unused()
+    if gone:
+        info('%d old cache files of parts no longer used: removed.' % gone)
 
     emit('progress', done=0, total=1, text='Linking the game')
     rsp = os.path.join(obj, 'link.rsp')
-    objs = [fwd(o) for _c, o in jobsl] + [sub(x) for x in b['link']['objects']]
+    objs = [fwd(o) for o in objs] + [sub(x) for x in b['link']['objects']]
     with open(rsp, 'w', encoding='utf-8', newline='\n') as f:
         f.write(' '.join('"%s"' % a if ' ' in a else a for a in objs + [sub(x) for x in b['link']['libs']]))
     tmp_exe = exe_out + '.part.exe'
     os.makedirs(os.path.dirname(exe_out), exist_ok=True)
-    run(cxx + b['link']['flags'] + ['@' + fwd(rsp), '-o', fwd(tmp_exe)] + b['link']['after'],
-        what='Linking the game', low_priority=True, env=env)
-    replace_retry(tmp_exe, exe_out)
+    try:
+        run(cxx + b['link']['flags'] + ['@' + fwd(rsp), '-o', fwd(tmp_exe)] + b['link']['after'],
+            what='Linking the game', low_priority=True, env=env)
+    except SetupError:
+        if not (use_cache and cache.hits):
+            raise
+        # v1.0.10 (review A2): a damaged part from the cache can break the link: forget the cache, compile all once more
+        info('Linking with %d parts from the cache failed: every part is compiled again.' % cache.hits)
+        shutil.rmtree(cache.dir, ignore_errors=True)
+        return compile_and_link(dest, gen, jobs, exe_out, allow_download, use_cache=False)
+    replace_retry(tmp_exe, exe_out)   # (fails while the game is open: the earlier build stays whole and playable)
+    dest_marker = marker_path(dest)
+    if os.path.exists(dest_marker):
+        os.remove(dest_marker)   # from here on the earlier build is gone: a build cut short must never look finished
     for extra in (tmp_exe[:-4] + '.pdb', exe_out[:-4] + '.part.pdb'):
         if os.path.exists(extra):
             os.remove(extra)
@@ -1072,7 +1265,119 @@ def get_hd_tools(dest):
     return exe, texconv
 
 
-def make_hd(dest, full, allow_download=True):
+def hd_scripts_dir():
+    p = os.path.join(ROOT, 'tools', 'scripts', 'hd-textures')   # the package
+    return p if os.path.isdir(p) else os.path.join(ROOT, 'tools', 'hd-textures')   # the source tree
+
+
+def hd_recipe_id():
+    """v1.0.10: changes when what the HD step makes changes: its scripts and lists, the pinned Real-ESRGAN and texconv,
+    the game program. hd-later* (the after-play step) is left out: it adds pictures, the pack itself stays right."""
+    h = hashlib.sha256(GAMEDEF['elf_sha256'].upper().encode())
+    for name in ('realesrgan', 'texconv'):
+        h.update(json.dumps(TOOLCHAINS[name], sort_keys=True).encode())
+    for base in (os.path.join(ROOT, 'tools', 'scripts', 'hd'), hd_scripts_dir()):
+        for r, ds, fs in os.walk(base):
+            ds[:] = sorted(d for d in ds if d != '__pycache__')
+            for f in sorted(fs):
+                if f.lower().startswith('hd-later'):
+                    continue
+                path = os.path.join(r, f)
+                h.update(os.path.relpath(path, base).replace('\\', '/').encode() + b'\0')
+                with open(path, 'rb') as fh:
+                    h.update(fh.read())
+    return h.hexdigest()[:16]
+
+
+# v1.0.10: the HD recipe of versions made before setup wrote hd-made.json (their packs are the same as this
+# version's when the id matches: an update from them keeps the pack)
+# (worked out from the v1.0.7-v1.0.9 packages on Dec 14, 2026; v1.0.7's checks were older, so its pack is made again)
+HD_RECIPES_BEFORE_MARKER = {'1.0.8': 'c25aeb7f8d909efd', '1.0.9': 'c25aeb7f8d909efd'}
+
+
+# v1.0.10 changed only what happens when the graphics card stops partway (batches, made again; upscale-textures.ps1):
+# packs of these recipes have the same pictures whenever that didn't happen, so a complete one is kept
+HD_RECIPES_SAME_WHEN_COMPLETE = {'c25aeb7f8d909efd'}
+# the 52 tiny textures (8x8 or smaller) are never made (TeK's v1.0.9 pack, Dec 14: exactly those 52 missing), + a few
+HD_PACK_MAY_MISS = 72
+
+
+def hd_made_path(dest):
+    return setup_dir(dest, 'hd-made.json')
+
+
+def hd_level_missing(dest):
+    """How many HD level pictures of the recipe are not in the pack (made by the HD step as .dds, or .png)."""
+    rep = os.path.join(dest, 'game', 'textures-hd-bc7', GAMEDEF['serial'], 'replacements')
+    have = {os.path.splitext(n)[0].lower() for n in os.listdir(rep)} if os.path.isdir(rep) else set()
+    missing = 0
+    with open(os.path.join(ROOT, 'tools', 'scripts', 'hd', 'level-recipe.tsv'), encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('#') or not line.strip():
+                continue
+            if os.path.splitext(line.split('\t', 1)[0])[0].lower() not in have:
+                missing += 1
+    return missing
+
+
+def hd_pack_kept(dest):
+    """What hd-made.json should say (truthy) when the HD textures and HD intro in the game folder were made by this
+    same recipe, or by one that makes the same pictures and the pack is complete (an update or a rebuild then keeps
+    them: ~10 minutes on a fast graphics card, much longer on slower ones); None otherwise."""
+    game = os.path.join(dest, 'game')
+    bc7 = os.path.join(game, 'textures-hd-bc7', GAMEDEF['serial'])
+    if not os.path.isdir(bc7) or not any(os.scandir(bc7)):
+        return False
+    try:
+        made = json.load(open(hd_made_path(dest), encoding='utf-8'))
+    except (OSError, ValueError):
+        made = None
+        try:   # an install made before hd-made.json: its version's recipe, when known
+            old = json.load(open(setup_dir(dest, 'install.json'), encoding='utf-8'))
+            v = re.search(r'(\d+\.\d+\.\d+)', str(old.get('version', '')))
+            rid = HD_RECIPES_BEFORE_MARKER.get(v.group(1)) if v else None
+            if rid and old.get('options', {}).get('hud'):
+                made = {'recipe': rid, 'intro': os.path.exists(os.path.join(game, 'movies', 'intro.mkv'))}
+        except (OSError, ValueError):
+            pass
+    if not made:
+        return None
+    if made.get('recipe') != hd_recipe_id():
+        if made.get('recipe') not in HD_RECIPES_SAME_WHEN_COMPLETE:
+            return None
+        missing = hd_level_missing(dest)
+        if missing > HD_PACK_MAY_MISS:
+            info('The HD textures from your last build miss %d pictures (the graphics card most likely stopped partway '
+                 'while making them): they are made again.' % missing)
+            return None
+    if made.get('intro') and not os.path.exists(os.path.join(game, 'movies', 'intro.mkv')):
+        return None
+    return dict(made, kept_by=VERSION)
+
+
+def remove_wrong_hd(dest):
+    """v1.0.10: the HD level pictures that setup made wrong before (level-wrong-names.txt: level-recipe.tsv named the
+    wrong disc texture, e.g. the black shapes on the first mission's road) come out of a kept pack (the BC7 pack, the
+    PNG pack and the HUD-only pack). The game then shows its own texture there, and hd-later makes the right HD
+    picture from what the game shows (hd-later-names.txt). Returns how many files were removed."""
+    try:
+        with open(os.path.join(ROOT, 'tools', 'scripts', 'hd', 'level-wrong-names.txt'), encoding='utf-8') as f:
+            names = {os.path.splitext(l.strip())[0].lower() for l in f if l.strip() and not l.startswith('#')}
+    except OSError:
+        return 0
+    n = 0
+    for pack in ('textures-hd-bc7', 'textures-hd', 'textures-hud'):
+        rep = os.path.join(dest, 'game', pack, GAMEDEF['serial'], 'replacements')
+        if not os.path.isdir(rep):
+            continue
+        for e in os.scandir(rep):
+            if e.is_file() and os.path.splitext(e.name)[0].lower() in names:
+                os.remove(e.path)
+                n += 1
+    return n
+
+
+def make_hd(dest, full, allow_download=True, remake=False):
     """The PC key pictures and HD fonts (always, seconds); with the HD option also the HD level textures and the HD
     intro (Real-ESRGAN on the graphics card, about 10 minutes on a fast card with the v1.0.8 picture checks, longer on slower ones). All from the player's own disc."""
     cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
@@ -1082,10 +1387,34 @@ def make_hd(dest, full, allow_download=True):
             raise SetupError('needs-download', 'The HD textures need Real-ESRGAN (45 MB) and texconv (1 MB): a one-time '
                              'download from github.com.', ['Start the setup again and allow the download.'])
         esrgan, texconv = get_hd_tools(dest)
+        # v1.0.10 (review A4): "build again from your disc image" (Shift) makes them again; an update keeps them
+        kept = None if remake else hd_pack_kept(dest)
+        if remake:
+            info('Building again from your disc image: the HD textures and HD intro are made again too.')
+        if kept:
+            # v1.0.10: an update or a rebuild keeps the HD pictures made the same way (the fonts and key pictures were
+            # made again by the step before); hd-made.json says which recipe made them, for the next update
+            gone = remove_wrong_hd(dest)
+            if gone:
+                info('Took out %d HD pictures that earlier versions made wrong (for example the black shapes on the '
+                     'first mission\'s road): the game shows its own texture there until it makes the right HD '
+                     'picture after you play.' % gone)
+            with open(hd_made_path(dest), 'w', encoding='utf-8') as f:
+                json.dump(kept, f, indent=1)
+            n = sum(len(fs) for _r, _d, fs in os.walk(os.path.join(dest, 'game', 'textures-hd-bc7')))
+            info('The HD textures and HD intro from your last build are kept: made the same way (%d files), so they '
+                 'are not made again.' % n)
+            write_hd_later(dest, esrgan, texconv)
+            return
+        if os.path.exists(hd_made_path(dest)):
+            os.remove(hd_made_path(dest))   # a pack cut short must never look finished
         cmd += ['-Level', '-Intro', '-RealEsrgan', esrgan, '-Texconv', texconv]
     run(cmd, what='Making the HD textures' if full else 'Making the PC key pictures and HD fonts', low_priority=not full)
     if full:
         write_hd_later(dest, esrgan, texconv)
+        with open(hd_made_path(dest), 'w', encoding='utf-8') as f:
+            json.dump({'recipe': hd_recipe_id(), 'version': VERSION, 'made': time.strftime('%Y-%m-%d %H:%M:%S'),
+                       'intro': os.path.exists(os.path.join(dest, 'game', 'movies', 'intro.mkv'))}, f, indent=1)
 
 
 def write_hd_later(dest, esrgan, texconv):
@@ -1129,12 +1458,111 @@ def write_file_list(dest):
     return len(lines)
 
 
+# v1.0.10 (TeK, Dec 14: "for users who are updating to new ver make it easy for them"): a new version unzipped into its
+# own folder brings the earlier version's files over (TeKComps Punisher.exe finds that folder next to it and asks).
+# COPY = real copies, so the earlier version keeps its own: saves and settings (the game writes them in place) and the
+# HD pictures (make-hd.ps1 and hd-later.ps1 copy over files with Copy-Item -Force, which would write through a link).
+# LINK = a hard link on the same drive (no time, no space; a copy on another drive), only for files nothing ever writes
+# in place: the disc's files (setup writes them as .part, then renames), the compiler, the compiled parts (also .part,
+# then renamed). Nothing already in the new folder is replaced; the earlier folder isn't changed.
+IMPORT_COPY = ['disc/mc0', 'disc/mc1', 'game/settings.toml', 'game/imgui.ini', 'game/tekcomps/achievements.txt',
+               'game/pcsx2-data', 'game/shadercache', 'gpu-preset.txt', 'save-backups',
+               'game/textures-hd-bc7', 'game/textures-hud', 'game/textures-hd',
+               'game/movies/intro.mkv', 'game/Screenshots', 'setup/hd-tools', 'setup/toolchain/zig-cache']
+IMPORT_COPY_PREFIXES = ['game/tekcomps/pc-words', 'game/tekcomps/text-swaps', 'game/benchmark']
+IMPORT_LINK = ['disc', 'setup/toolchain', 'setup/cache']
+# v1.0.10 (review A3): the marker files last: an import cut short never leaves a marker beside a half-copied HD pack
+IMPORT_MARKERS = ['setup/install.json', 'setup/hd-made.json']
+
+
+def import_install(src, dest):
+    src = os.path.abspath(src)
+    elf = os.path.join(src, 'disc', GAMEDEF['elf'])
+    if not (os.path.exists(os.path.join(src, 'setup', 'install.json')) and os.path.exists(elf)):
+        raise SetupError('import', 'The earlier version\'s folder has no finished build: %s' % src,
+                         ['Choose your disc image instead.'])
+    if os.path.normcase(src) == os.path.normcase(os.path.abspath(dest)):
+        return
+    jobs = []   # (source file, destination file, copy?)
+
+    def add(rel, copy):
+        s_path = os.path.join(src, *rel.split('/'))
+        if os.path.isfile(s_path):
+            jobs.append((s_path, os.path.join(dest, *rel.split('/')), copy))
+        elif os.path.isdir(s_path):
+            for r, _d, fs in os.walk(s_path):
+                for f in fs:
+                    p = os.path.join(r, f)
+                    rp = os.path.relpath(p, src).replace('\\', '/')
+                    jobs.append((p, os.path.join(dest, rp), copy))
+    for rel in IMPORT_COPY:
+        add(rel, True)
+    game_src = os.path.join(src, 'game')
+    if os.path.isdir(game_src):
+        for r, _d, fs in os.walk(game_src):
+            for f in fs:
+                rp = os.path.relpath(os.path.join(r, f), src).replace('\\', '/')
+                if any(rp.lower().startswith(x) for x in IMPORT_COPY_PREFIXES):
+                    add(rp, True)
+    for rel in IMPORT_LINK:
+        add(rel, False)
+    for rel in IMPORT_MARKERS:
+        add(rel, True)
+    # v1.0.10 (review C1): a copy cut short left NAME.part in a memory card folder: the game would list it
+    for m_dir in (os.path.join(dest, 'disc', 'mc0'), os.path.join(dest, 'disc', 'mc1')):
+        for r, _d, fs in os.walk(m_dir):
+            for f in fs:
+                if f.endswith('.part'):
+                    try:
+                        os.remove(os.path.join(r, f))
+                    except OSError:
+                        pass
+    seen = set()
+    total = sum(os.path.getsize(j[0]) for j in jobs)
+    done = linked = copied = skipped = 0
+    t0 = time.time()
+    last = 0
+    for i, (s_path, d_path, copy) in enumerate(jobs):
+        key = os.path.normcase(d_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        size = os.path.getsize(s_path)
+        if os.path.exists(d_path):
+            skipped += 1
+        else:
+            os.makedirs(os.path.dirname(d_path), exist_ok=True)
+            made = False
+            if not copy:
+                try:
+                    os.link(s_path, d_path)
+                    linked += 1
+                    made = True
+                except OSError:
+                    pass
+            if not made:
+                shutil.copy2(s_path, d_path + '.part')
+                os.replace(d_path + '.part', d_path)
+                copied += 1
+        done += size
+        if time.time() - last > 0.5 or i == len(jobs) - 1:
+            last = time.time()
+            emit('progress', done=done, total=max(total, 1),
+                 text='Bringing over your earlier version\'s files: %d of %d MB' % (done >> 20, total >> 20))
+    info('From your earlier version (%s): %d files (%d MB) brought over: %d linked (same drive, no extra space), %d '
+         'copied, %d already here, in %s. Your saves and settings are copies: the earlier version keeps its own.'
+         % (src, len(seen), total >> 20, linked, copied, skipped, nice_time(time.time() - t0)))
+
+
 def prepare(a):
     """Build the game from the player's copy into the data folder (RecompLauncher's `prepare` step, and the first start
     of TeKComps Punisher.exe). Never asks anything: what it may do comes from its arguments."""
     dest = os.path.abspath(a.data or default_data())
     os.makedirs(dest, exist_ok=True)
     open_log(dest)
+    if getattr(a, 'import_from', ''):
+        emit('step', n=1, of=1, key='import', title='Bringing over your saves, settings, game files and HD textures')
+        import_install(a.import_from, dest)
     opts = {'game': os.path.abspath(a.game) if a.game else '', 'hud': bool(a.hud),
             'achievements': not a.no_achievements}
     if not a.rebuild and already_built(dest, opts):
@@ -1157,8 +1585,9 @@ def prepare(a):
                              'setup are here.', ['Choose your disc image (.iso or .chd).'])
         opts['game'] = st.d.get('options', {}).get('game', '')
         info('Building from the game files kept from your disc (%s).' % os.path.join(dest, 'disc'))
-    if os.path.exists(marker_path(dest)):
-        os.remove(marker_path(dest))   # a build that is cut short must never look finished
+    # v1.0.10 (review A1): built.json is removed only when the new game program replaces the old one (compile_and_link):
+    # an update that fails before that (no internet, no space, a compile error, the window closed) leaves the earlier
+    # build playable
     free = free_bytes(dest)
     if free < GAMEDEF['disk_needed_bytes']:
         raise SetupError('disk-space', 'Not enough free space: the build needs about %.1f GB on this drive and %.1f GB '
@@ -1166,6 +1595,12 @@ def prepare(a):
                          ['Free up some space (or move the game to another drive) and start again.'])
     if a.fresh:
         st.d = {'steps': {}}
+    elif a.rebuild and (st.done('finish') or a.game):
+        # v1.0.10: "build again" after a finished build really builds again (it only redid the last step before);
+        # the compiled parts come from the cache, so it takes a few minutes. With a disc image (Shift) also after a
+        # build that stopped partway (else a finished HD step would be skipped). Without one (an update that stopped
+        # partway) it carries on from the step that stopped.
+        st.d['steps'] = {}
     if st.d.get('options', {}).get('game') != opts['game'] or st.d.get('build') != build_id():
         st.d['steps'] = {}   # another disc image or another TeKComps version: build again from the start
     if kept:
@@ -1210,7 +1645,7 @@ def prepare(a):
         elif key == 'build':
             if not os.path.exists(os.path.join(gen, 'src', 'runner')):
                 gen = translate(dest)
-            compile_and_link(dest, gen, jobs, exe, a.allow_download)
+            compile_and_link(dest, gen, jobs, exe, a.allow_download, use_cache=not a.fresh)
         elif key == 'folder':
             make_game_folder(dest)
         elif key == 'achievements':
@@ -1218,7 +1653,7 @@ def prepare(a):
         elif key == 'keys':
             make_hd(dest, False)
         elif key == 'hud':
-            make_hd(dest, True, a.allow_download)
+            make_hd(dest, True, a.allow_download, remake=a.fresh or (a.rebuild and bool(a.game)))
         elif key == 'finish':
             finish(dest, opts, a.keep_compiler)
         st.mark(key, 'done')
@@ -1227,10 +1662,35 @@ def prepare(a):
     emit('done', exe=exe, minutes=round((time.time() - t_all) / 60, 1), text='The Punisher is ready.')
 
 
+# v1.0.10: the compiler (~0.4 GB, ~0.7 GB more of its own cache) and the compiled parts (~0.6 GB) are kept so an update builds
+# again in a few minutes; with less than this free after the build, they are removed (made again by the next build)
+KEEP_FOR_UPDATES_MIN_FREE = 10 * 1000 ** 3
+
+
+def folder_bytes(path):
+    n = 0
+    for r, _d, fs in os.walk(path):
+        for f in fs:
+            try:
+                n += os.path.getsize(os.path.join(r, f))
+            except OSError:
+                pass
+    return n
+
+
 def finish(dest, opts, keep_compiler=False):
     shutil.rmtree(setup_dir(dest, 'work'), ignore_errors=True)   # generated code and objects: made again by a rebuild
-    if not keep_compiler:
-        shutil.rmtree(setup_dir(dest, 'toolchain'), ignore_errors=True)   # ~300 MB; downloaded again for a rebuild
+    kept = [setup_dir(dest, 'toolchain'), setup_dir(dest, 'cache')]
+    size = sum(folder_bytes(p) for p in kept)
+    free = free_bytes(dest)
+    if keep_compiler or free >= KEEP_FOR_UPDATES_MIN_FREE:
+        info('Kept for the next update: the compiler and the compiled parts (%.1f GB; the next version builds in a '
+             'few minutes instead of starting over). %.0f GB free on this drive.' % (size / 1e9, free / 1e9))
+    else:
+        for p in kept:
+            shutil.rmtree(p, ignore_errors=True)
+        info('Only %.1f GB free on this drive: the compiler and the compiled parts were removed (%.1f GB; the next '
+             'update downloads and compiles them again).' % (free / 1e9, size / 1e9))
     shutil.rmtree(setup_dir(dest, 'downloads'), ignore_errors=True)
     n = write_file_list(dest)
     with open(setup_dir(dest, 'install.json'), 'w', encoding='utf-8') as f:
@@ -1322,6 +1782,8 @@ def main(argv):
     p.add_argument('--rebuild', action='store_true', help='build again even if it is already built')
     p.add_argument('--fresh', action='store_true', help='forget the steps of an earlier, unfinished run')
     p.add_argument('--jobs', type=int, default=0)
+    p.add_argument('--import-from', default='', help='an earlier version\'s data folder: bring its saves, settings, '
+                   'game files and HD textures over first (that folder is not changed)')
     p = sp.add_parser('verify')
     p.add_argument('--data', default='')
     p.add_argument('--fix', action='store_true')

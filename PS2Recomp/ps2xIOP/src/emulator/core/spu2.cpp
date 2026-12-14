@@ -167,6 +167,7 @@ namespace ps2x::iop::detail
     void Spu2::write16(uint32_t offset, uint16_t value)
     {
         offset &= kRegisterBytes - 2u;
+        const uint16_t before = m_regs[offset >> 1u];
         m_regs[offset >> 1u] = value;
         if (offset >= kVolumeBlock && offset < kVolumeBlock + 2u * kVolumeStride)
         {
@@ -239,6 +240,16 @@ namespace ps2x::iop::detail
         case 0x1ACu: // the data port: a manual transfer into sound memory
             m_ram[core.transferAddress] = value;
             core.transferAddress = (core.transferAddress + 1u) & kAddressMask;
+            break;
+        case 0x19Au: // ATTR
+            // Dec 14 (v1.0.10, found by Fable): turning a core on (bit 15 from 0 to 1) is the chip reset, and the
+            // status register starts clean. markDmaReady sets STATX bit 7 on every sound DMA and nothing cleared it,
+            // so LIBSD's reset (sceSdInit) waited for it to clear until its timeout: 3,841 tries, ~7.5 M IOP cycles.
+            // The level movies' 2nd sound module finished that reset AFTER the EE had started the movie's sound,
+            // which wiped it (every level movie played silent; the first movie loads before any sound DMA).
+            // Only on the reset edge: LIBSD's transfer waits need bit 7 SET while a DMA mode is on.
+            if ((value & 0x8000u) != 0u && (before & 0x8000u) == 0u)
+                m_regs[(base + 0x344u) >> 1u] = 0u;
             break;
         case 0x340u: core.endFlags &= 0xFF0000u; break;
         case 0x342u: core.endFlags &= 0xFFFFu; break;

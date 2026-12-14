@@ -11,4 +11,9 @@ namespace ps2_host_window
 {
     // Replaces GLFW's own minimise-on-focus-loss for this window (and keeps any focus callback already set).
     void minimiseOnlyWhenThePlayerSwitchesAway(GLFWwindow *window);
+
+    // Dec 14 (v1.0.10): the first start of a new game exe with frame generation is busy ~25 s (the graphics driver
+    // builds its shaders; measured 19.9 s + 3.6 s, then 0.14 s on the next start). Windows called the window
+    // "Not responding" and offered to close it (code 0xCFFFFFFF, TeK Dec 11). This turns that off for the game.
+    void keepTheWindowDuringLongStarts();
 }

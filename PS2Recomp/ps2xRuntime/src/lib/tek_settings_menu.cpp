@@ -164,7 +164,7 @@ namespace tek_settings_menu
             {"SQUARE", "Quick kill (Square)", "F"},
             {"TRIANGLE", "Slaughter (Triangle)", "Q"},
             {"CIRCLE", "Circle", "X"},
-            {"L1", "Grenade (L1)", "G"},
+            {"L1", "Second gun / grenade (L1)", "G"}, // Dec 14: the 2nd gun when dual wielding (a player didn't find it)
             {"L2", "Crouch (L2)", "C"},
             {"R2", "Dive (R2)", "SPACE"},
             {"L3", "L3", "LEFT_SHIFT, MOUSE_MIDDLE"},
@@ -942,10 +942,13 @@ namespace tek_settings_menu
             ImGui::PushStyleColor(ImGuiCol_Text, kDim);
             ImGui::TextUnformatted("Off (raw mouse input)");
             ImGui::PopStyleColor();
-            row("Mouse look", "Camera: the mouse turns Frank's own aim, 1:1. Stick: the mouse acts as the right stick.",
-                g_now.mouseLook != g_start.mouseLook);
+            // v1.0.10: both take effect at once (they needed a restart before)
+            row("Mouse look", "Camera: the mouse turns Frank's own aim, 1:1. Stick: the mouse acts as the right stick.");
             if (combo("##look", &g_now.mouseLook, {"Camera (1:1)", "Stick"}))
+            {
+                live.mouseLookStick = g_now.mouseLook == 1;
                 saveValue("controls", "mouse_look", quoted(g_now.mouseLook ? "stick" : "camera"));
+            }
             // controller-only: shown only while a controller is plugged in (TeK, Dec 5 night)
             if (live.controllerConnected.load(std::memory_order_relaxed))
             {
@@ -959,9 +962,12 @@ namespace tek_settings_menu
                         ps2_pad_rumble::stopAll(); // Dec 9 (v1.0.3): off at once, not at the game's next motor change
                 }
             }
-            row("Keyboard plays as", "Which player the keyboard and mouse control.", g_now.keyboardPlayer != g_start.keyboardPlayer);
+            row("Keyboard plays as", "Which player the keyboard and mouse control.");
             if (combo("##kbplayer", &g_now.keyboardPlayer, {"Nobody", "Player 1", "Player 2", "Player 3", "Player 4"}))
+            {
+                live.keyboardPlayer = g_now.keyboardPlayer;
                 saveValue("controls", "keyboard", std::to_string(g_now.keyboardPlayer));
+            }
             endRows();
 
             // the keys
