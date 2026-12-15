@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include "runtime/tek_restart.h"
 #include "runtime/ps2_host_settings.h"
 #include "runtime/ps2_host_update.h"
 #if defined(_WIN32)
@@ -235,6 +236,7 @@ namespace
 
 int main(int argc, char *argv[])
 {
+    tek_restart::remember(); // v1.0.11: the environment the game was given, before settings.toml fills in its switches
 #if defined(__ANDROID__)
     redirectStdioToLogcat();
 #endif
@@ -331,7 +333,8 @@ int main(int argc, char *argv[])
         std::cout.flush();
         std::cerr.flush();
         // v1.0.7: the game's code stopped on an error = a crash for the launcher (Safe mode offer, bug report)
-        std::_Exit(tek_pc::gameStopped() ? static_cast<int>(tek_pc::kGameStoppedExitCode) : 0);
+        // v1.0.11: Restart now ends here too (tek_restart::finish starts the game again, or asks the launcher to)
+        std::_Exit(tek_pc::gameStopped() ? static_cast<int>(tek_pc::kGameStoppedExitCode) : static_cast<int>(tek_restart::finish()));
     }
     catch (const std::exception &e)
     {

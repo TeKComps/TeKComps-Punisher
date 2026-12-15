@@ -153,6 +153,13 @@ namespace tek_live
                 v.stretch = a && std::string(a) == "fill";
             }
             {
+                if (const char *blur = std::getenv("TEK_BLUR_SIDES"); blur && *blur == '0')
+                    v.blurSides = false;
+                const char *hz = std::getenv("TEK_VBLANK_HZ");
+                const int clock = hz ? std::atoi(hz) : 60;
+                v.clockHz = (clock >= 30 && clock <= 240) ? clock : 60;
+                if (const char *a = std::getenv("TEK_ACHIEVEMENT_SOUND"))
+                    v.achievementSound = std::strcmp(a, "chime") == 0 ? 1 : (a[0] == '0' || std::strcmp(a, "off") == 0) ? 2 : 0;
                 const char *f = std::getenv("TEK_PICTURE_FILTER");
                 const int n = f ? std::atoi(f) : 0;
                 v.pictureFilter = (n >= 0 && n <= 4) ? n : 0;
@@ -205,6 +212,14 @@ namespace tek_live
                     const std::string env = std::string("TEK_BIND_") + action;
                     if (const char *text = std::getenv(env.c_str()))
                         g_bindings[action] = text;
+                }
+                // v1.0.11 item 20: controller buttons, TEK_BIND_PAD_<BUTTON> (ps2_pad.cpp, tek_pad_map)
+                for (const char *button : {"UP", "DOWN", "RIGHT", "LEFT", "CROSS", "SQUARE", "TRIANGLE", "CIRCLE", "L1", "L2",
+                                           "L3", "R1", "R2", "R3"})
+                {
+                    const std::string name = std::string("PAD_") + button;
+                    if (const char *text = std::getenv(("TEK_BIND_" + name).c_str()))
+                        g_bindings[name] = text;
                 }
             }
             startToggleTest(v);

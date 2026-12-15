@@ -5,6 +5,11 @@ way PCSX2 dumps keep it), ready for upscale-textures.ps1. Pure Python, no extra 
 Two more kinds of line (v1.0.5): "=fit" = one disc texture shrunk to the size PCSX2 saw (a smaller mip level), and
 "=sheet" = several disc textures side by side in video memory, the way PCSX2 saw them as one picture:
   <name> TAB =fit|=sheet TAB <W>x<H> TAB <archive>|<texture file>|<entry>|<x>|<y>[;...] TAB <scale>
+Two more (v1.0.11, matched by PCSX2's own hashes, check-recipe-hash.py): an entry can name an animation frame or a
+smaller mip level, "182:9" = frame 9 (from 0), "182/1" = mip level 1 (half size); and "=page" = a texture whose size
+is not a power of two, at the top left of the page PCSX2 saw (the rest is leftover video memory the game never draws:
+filled with the texture's last column / row, so its edge stays clean):
+  <name> TAB =page TAB <W>x<H> TAB <archive>|<texture file>|<entry> TAB <scale>
   python disc-textures.py <disc folder> <level-recipe.tsv> <out folder>"""
 import os
 import struct
@@ -36,8 +41,19 @@ def vpp_files(path):
     return out
 
 
-def peg_entry(d, index):
+def split_entry(text):
+    """'182' / '182:9' (frame) / '182/1' (mip level) -> entry, frame, mip"""
+    frame = mip = 0
+    if ':' in text:
+        text, frame = text.split(':')
+    elif '/' in text:
+        text, mip = text.split('/')
+    return int(text), int(frame), int(mip)
+
+
+def peg_entry(d, which):
     """One texture of a PEG file -> (w, h, rgba bytes) with the PS2's alpha, or None."""
+    index, frame, mip = split_entry(str(which))
     if d[:2] == b'\x78\xda':
         try:
             d = zlib.decompress(d)
@@ -51,13 +67,25 @@ def peg_entry(d, index):
     size, pal = struct.unpack_from('<II', d, e + 0x28)
     if w == 0 or h == 0 or off + size > len(d):
         return None
-    pixels = size - pal
+    if frame:   # an animation (.vbm): byte 11 = how many frames, each with its own palette, one after the other
+        if frame >= d[e + 11]:
+            return None
+        off += size * frame
+        if off + size > len(d):
+            return None
+    skip = 0
+    for _ in range(mip):   # the mip levels follow the full-size picture
+        skip += w * h if pal == 1024 else w * h // 2
+        w //= 2; h //= 2
+    if w == 0 or h == 0:
+        return None
+    pixels = size - pal - skip
     if pal in (1024, 64):
         n = pal // 4
         colors = [d[off + k * 4:off + k * 4 + 4] for k in range(n)]
         if n == 256:
             colors = [colors[CSM[k]] for k in range(256)]
-        src = off + pal
+        src = off + pal + skip
         if pixels >= w * h:
             return w, h, b''.join(colors[b] for b in d[src:src + w * h])
         if pixels * 2 >= w * h:
@@ -89,11 +117,20 @@ def shrink(w, h, rgba, W, H):
 def build(kind, size, parts, open_vpp):
     """An =fit or =sheet picture from its disc textures; None when one is missing."""
     W, H = (int(v) for v in size.split('x'))
+    if kind == '=page':
+        vpp, peg, entry = parts.split('|')
+        files = open_vpp(vpp)
+        got = peg_entry(files[peg.lower()], entry) if files and peg.lower() in files else None
+        if not got or got[0] > W or got[1] > H:
+            return None
+        w, h, rgba = got
+        rows = [rgba[y * w * 4:(y + 1) * w * 4] + rgba[((y + 1) * w - 1) * 4:(y + 1) * w * 4] * (W - w) for y in range(h)]
+        return b''.join(rows + [rows[-1]] * (H - h))
     canvas = bytearray(W * H * 4)
     for part in parts.split(';'):
         vpp, peg, entry, x, y = part.split('|')
         files = open_vpp(vpp)
-        got = peg_entry(files[peg.lower()], int(entry)) if files and peg.lower() in files else None
+        got = peg_entry(files[peg.lower()], entry) if files and peg.lower() in files else None
         if not got:
             return None
         w, h, rgba = got
@@ -115,10 +152,10 @@ def main():
         if line.startswith('#') or not line.strip():
             continue
         name, vpp, peg, entry, scale = line.rstrip('\n').split('\t')
-        if vpp in ('=fit', '=sheet'):
+        if vpp in ('=fit', '=sheet', '=page'):
             built.append((name, vpp, peg, entry))
             continue
-        by_vpp.setdefault(vpp, []).append((name, peg.lower(), int(entry)))
+        by_vpp.setdefault(vpp, []).append((name, peg.lower(), entry))
     made = missing = 0
     for vpp, items in sorted(by_vpp.items()):
         path = os.path.join(disc, *vpp.split('\\'))

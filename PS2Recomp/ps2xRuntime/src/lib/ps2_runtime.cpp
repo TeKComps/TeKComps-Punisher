@@ -56,6 +56,8 @@ extern "C" void rlDrawRenderBatchActive(void); // raylib (rlgl): draw what is qu
 #include "runtime/ps2_splash.h"
 #include "runtime/tek_brand.h"
 #include "runtime/tek_live_settings.h"
+#include "runtime/tek_blur_sides.h"
+#include "runtime/tek_restart.h"
 #include "runtime/tek_direct_present.h"
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_movies.h"
@@ -3076,6 +3078,10 @@ void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
     ps2TraceGuestWrite(rdram, vaddr, 8u, value, 0u, "WRITE64", ctx);
     try
     {
+        // v1.0.11 item 14: an exempt site's CSR write that touches only VSINT / HSINT (the game thread's own bits;
+        // SIGNAL and FINISH belong to the chain worker) needs no fence
+        if (isGsCsrAddress(vaddr) && (value & ~0xCull) == 0u && m_chain.async() && m_chain.csrReadExempt(ctx->pc))
+            PS2Memory::skipNextCsrFence();
         m_memory.write64(vaddr, value);
     }
     catch (const std::exception &)
@@ -3303,6 +3309,126 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
 void ps2HostPreferPerformance();      // Kernel/HostPower.cpp
 void ps2HostPreferPerformanceCores(); // Kernel/HostPower.cpp
 
+// v1.0.11 item 21: Window / Borderless, the monitor and VSync, changed in the F1 menu, applied in a running game (the
+// window's thread, between two pictures). The Vulkan output and direct present follow the window by themselves
+// (they compare its size each picture). Not for a fullscreen start (its screen mode) or the separate Vulkan window.
+static void applyWindowLive()
+{
+#if !defined(PLATFORM_VITA)
+    tek_restart::testTick(GetTime());
+    {
+        // v1.0.11 item 17: one line at start, so a "not a stable 60" report says its picture settings
+        static bool said = false;
+        if (!said && GetTime() > 3.0)
+        {
+            said = true;
+            const int mon = GetCurrentMonitor();
+            const char *scale = std::getenv("TEK_PCSX2_SCALE");
+            const int sc = scale ? std::atoi(scale) : 3;
+            const char *direct = std::getenv("TEK_DIRECT_PRESENT");
+            std::fprintf(stderr, "[pc] picture: screen %dx%d, window %dx%d, internal %dx (%dx%d), path %s, vsync %s\n",
+                         GetMonitorWidth(mon), GetMonitorHeight(mon), GetScreenWidth(), GetScreenHeight(), sc, 640 * sc,
+                         448 * sc, (direct && *direct == '1') ? "direct" : "copy", ps2_host_settings::get().vsync ? "on" : "off");
+        }
+    }
+    {
+        // test switch TEK_TEST_LIVE_AT="20:borderless,30:window,40:vsync0,50:monitor1,60:clock120": what F1 asks for, at those
+        // seconds (the menu sets the same wants)
+        static std::vector<std::pair<double, std::string>> steps = []
+        {
+            std::vector<std::pair<double, std::string>> out;
+            if (const char *t = std::getenv("TEK_TEST_LIVE_AT"))
+            {
+                std::string all = t;
+                size_t at = 0;
+                while (at < all.size())
+                {
+                    const size_t comma = all.find(',', at);
+                    const std::string item = all.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                    const size_t colon = item.find(':');
+                    if (colon != std::string::npos)
+                        out.emplace_back(std::atof(item.substr(0, colon).c_str()), item.substr(colon + 1));
+                    at = comma == std::string::npos ? all.size() : comma + 1;
+                }
+            }
+            return out;
+        }();
+        for (auto &step : steps)
+            if (!step.second.empty() && GetTime() >= step.first)
+            {
+                tek_live::Values &tv = tek_live::values();
+                const std::string &w = step.second;
+                std::cerr << "[window] test: " << w << " (TEK_TEST_LIVE_AT)" << std::endl;
+                if (w == "borderless")
+                    tv.wantMode = 1;
+                else if (w == "window")
+                    tv.wantMode = 0;
+                else if (w.rfind("vsync", 0) == 0)
+                    tv.wantVsync = std::atoi(w.c_str() + 5) ? 1 : 0;
+                else if (w.rfind("monitor", 0) == 0)
+                    tv.wantMonitor = std::max(0, std::atoi(w.c_str() + 7) - 1);
+                else if (w.rfind("clock", 0) == 0)
+                    tv.clockHz = std::atoi(w.c_str() + 5);
+                step.second.clear();
+            }
+    }
+    tek_live::Values &v = tek_live::values();
+    const int wantVsync = v.wantVsync.exchange(-1);
+    if (wantVsync >= 0)
+    {
+#if defined(PS2X_HAS_GLFW)
+        if (GLFWwindow *window = glfwGetCurrentContext())
+        {
+            glfwSwapInterval(wantVsync);
+            std::cerr << "[window] live: vsync " << (wantVsync ? "on" : "off") << std::endl;
+        }
+#endif
+        tek_vkout::setVsync(wantVsync != 0);
+    }
+    const int wantMode = v.wantMode.exchange(-1), wantMonitor = v.wantMonitor.exchange(-1);
+    if (wantMode < 0 && wantMonitor < 0)
+        return;
+    const ps2_host_settings::Settings &settings = ps2_host_settings::get();
+    if (settings.mode == ps2_host_settings::WindowMode::Fullscreen)
+        return;
+#if defined(PS2X_VULKAN_PRESENT)
+    if (s_vulkanWindow)
+        return;
+#endif
+    static int mode = settings.mode == ps2_host_settings::WindowMode::Window ? 0 : 1;
+    if (wantMode >= 0)
+        mode = wantMode;
+    const int count = std::max(1, GetMonitorCount());
+    int monitor = wantMonitor >= 0 ? wantMonitor : GetCurrentMonitor();
+    if (monitor >= count)
+        monitor = 0; // not plugged in: the main one, as at start
+    // raylib's own borderless (used at start) keeps a flag and the old size: leave it through raylib first
+    if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
+        ToggleBorderlessWindowed();
+    if (IsWindowMaximized())
+        RestoreWindow();
+    const Vector2 at = GetMonitorPosition(monitor);
+    const int mw = GetMonitorWidth(monitor), mh = GetMonitorHeight(monitor);
+    if (mode == 1)
+    {
+        SetWindowState(FLAG_WINDOW_UNDECORATED);
+        SetWindowPosition(static_cast<int>(at.x), static_cast<int>(at.y));
+        SetWindowSize(mw, mh);
+    }
+    else
+    {
+        ClearWindowState(FLAG_WINDOW_UNDECORATED);
+        const int w = mw * 3 / 4, h = mh * 3 / 4;
+        SetWindowSize(w, h);
+        SetWindowPosition(static_cast<int>(at.x) + (mw - w) / 2, static_cast<int>(at.y) + std::max(32, (mh - h) / 2));
+        if (settings.maximised)
+            MaximizeWindow();
+    }
+    std::cerr << "[window] live: " << (mode ? "borderless" : "window") << " on screen " << (monitor + 1) << " (" << mw << "x" << mh
+              << ")" << std::endl;
+#endif
+}
+
 void PS2Runtime::run()
 {
     ps2HostPreferPerformance();
@@ -3495,7 +3621,13 @@ void PS2Runtime::run()
                              : displayAspect > 0.0f ? displayAspect * s_presentAspectScale
                                                     : screenWidth / std::max(1.0f, screenHeight);
         // whole pixels: an FSR picture is drawn at exactly this size, one texel per pixel
-        const float dstHeight = std::round(std::min(screenHeight, screenWidth / aspect));
+        // v1.0.11: a shape wider than the window (21:9 or 32:9 in a 16:9 window) bars gameplay top and bottom; the 4:3
+        // menus and movies fit inside that same area, so they line up with gameplay and the blurred sides
+        const float shapeAspect = ps2_widescreen::targetAspect();
+        const float areaHeight = (shapeAspect > 0.0f && !tek_live::values().stretch.load(std::memory_order_relaxed))
+                                     ? std::round(std::min(screenHeight, screenWidth / shapeAspect))
+                                     : screenHeight;
+        const float dstHeight = std::round(std::min(areaHeight, screenWidth / aspect));
         const float dstWidth = std::round(std::min(screenWidth, dstHeight * aspect));
 #if defined(PS2X_VULKAN_PRESENT)
         if (!presenterWindow) // the Vulkan window sets FSR's size itself
@@ -3585,6 +3717,10 @@ void main()
             else
                 std::cerr << "[present] picture filter: the shader did not compile, no filter" << std::endl;
         }
+        // TeKComps v1.0.11 item 18: the 4:3 screens' sides, a blurred copy (not in direct present: PCSX2 draws the picture
+        // itself and there is no live copy here)
+        if (!tek_direct::active())
+            tek_blur_sides::draw(frameTex, srcRect, dstRect, screenWidth, screenHeight);
         const bool useFilter = pictureFilter > 0 && IsShaderValid(s_filterShader) && !tek_direct::active();
         if (useFilter)
         {
@@ -3613,6 +3749,15 @@ void main()
             std::string toastTitle;
             float toastAlpha = 0.0f;
             const bool toastShown = tek_achievements::toast(toastTitle, toastAlpha);
+            {
+                // v1.0.11: the output window covers the shape's area, whatever the picture's shape (frame generation is
+                // not made again at each 4:3 / wide change); the sides are drawn there, blurred as in the copy path
+                const float areaWidth = shapeAspect > 0.0f ? std::min(screenWidth, std::round(areaHeight * shapeAspect)) : screenWidth;
+                const bool blur = tek_live::values().blurSides.load(std::memory_order_relaxed) && shapeAspect > 0.0f &&
+                                  !tek_live::values().stretch.load(std::memory_order_relaxed) && !ps2_widescreen::wideNow();
+                tek_vkout::setArea(std::floor((screenWidth - areaWidth) * 0.5f), std::floor((screenHeight - areaHeight) * 0.5f), areaWidth,
+                                   areaHeight, blur);
+            }
             tek_vkout::present(dstRect.x, dstRect.y, dstWidth, dstHeight, screenWidth, screenHeight, show && !toastShown && !tek_movies::active(), freshPicture);
         }
         // TeKComps: TEK_FPS_COUNTER=1 (settings.toml [display] fps_counter = true): the game's new pictures in the last
@@ -3667,6 +3812,8 @@ void main()
             std::string title = tekWindowTitle();
             if (want >= 0)
                 title += " - " + std::to_string(want) + " FPS";
+            if (tek_vkout::preparing()) // v1.0.11 item 15
+                title += "  -  Preparing AMD FSR (first start only)";
             if (achievementShown)
                 title += "  -  Achievement: " + achievementTitle;
             if (title != s_title)
@@ -3816,6 +3963,7 @@ void main()
         }
         EndDrawing();
         tek_lowlat::afterSwap();
+        applyWindowLive();
         if (freshPicture && s_lagMadeNs)
         {
             tek_lag::shown(s_lagMadeNs, tek_vkout::active() ? "copy, Vulkan output" : "copy");
@@ -3860,14 +4008,14 @@ void main()
                                    static_cast<int>(vkHeight), m_gs.presentFilter() == GSPresentFilter::Nearest);
             }
         }
-        if (presenterWindow && glfwWindowShouldClose(presenterWindow))
+        if (presenterWindow && (glfwWindowShouldClose(presenterWindow) || tek_restart::requested()))
         {
             requestStop();
             break;
         }
 #endif
 
-        if (WindowShouldClose())
+        if (WindowShouldClose() || tek_restart::requested()) // v1.0.11: Restart now ends the run the same way
         {
             RUNTIME_LOG("[run] window close requested, breaking out of loop");
             requestStop();
@@ -3922,7 +4070,10 @@ void main()
 #endif
     UnloadTexture(frameTex);
     CloseWindow();
-    tek_hd_later::afterExit(); // v1.0.5: upscale the HD-list textures PCSX2 saved this run (for the next start)
+    // v1.0.11: not on Restart now (the upscaler would run on the graphics card under the new game; the saved
+    // pictures stay in the dumps folder for the real quit)
+    if (!tek_restart::requested())
+        tek_hd_later::afterExit(); // v1.0.5: upscale the HD-list textures PCSX2 saved this run (for the next start)
 
     RUNTIME_LOG("[run] exiting loop");
 }

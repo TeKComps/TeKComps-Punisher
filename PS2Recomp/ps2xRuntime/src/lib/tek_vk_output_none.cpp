@@ -21,6 +21,7 @@ namespace tek_vkout
         return why;
     }
     std::string statusLine() { return "off (Windows only)"; }
+    bool preparing() { return false; }
     void submitFrame(const uint8_t *, uint32_t, uint32_t) {}
     void present(float, float, float, float, float, float, bool, bool) {}
     void markInput() {}

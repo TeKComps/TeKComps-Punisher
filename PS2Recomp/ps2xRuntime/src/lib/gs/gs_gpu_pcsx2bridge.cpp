@@ -19,10 +19,13 @@
 #include "runtime/ps2_pad_rumble.h"
 #include "runtime/tek_vk_output.h"
 #include "runtime/tek_pc_check.h"
+#include "runtime/tek_version.h"
 
 #if defined(_WIN32)
 
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -432,6 +435,113 @@ namespace
             bool *done = nullptr;
         };
 
+        // v1.0.11 item 16 (Fable): the graphics driver turns each shader into card code when it is created and keeps that
+        // on disk for this exe, so the first use of an effect in play hitches. Once per game version + driver + cache
+        // size (warmed.txt), every shader of PCSX2's Direct3D 11 cache is created on a hidden device of our own, at
+        // background priority, and let go. The cache files are read here, before PCSX2 opens them.
+        static void shaderWarmStart(const std::string &cacheDir)
+        {
+            auto readAll = [](const std::string &path)
+            {
+                std::ifstream f(path, std::ios::binary);
+                return std::vector<char>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            };
+            std::vector<char> idx = readAll(cacheDir + "d3d_shaders_sm50.idx");
+            if (idx.size() < 4 + 64)
+                return;
+            const tek_pc::Gpu &gpu = tek_pc::mainGpu();
+            char stamp[256];
+            std::snprintf(stamp, sizeof(stamp), "%s %04x:%04x %s %zu", tek_version::kVersion, gpu.vendor, gpu.device, gpu.driver.c_str(),
+                          idx.size());
+            {
+                std::ifstream f(cacheDir + "warmed.txt");
+                std::string had;
+                std::getline(f, had);
+                if (had == stamp)
+                {
+                    std::fprintf(stderr, "[shaders] already built for this card and driver\n");
+                    return;
+                }
+            }
+            std::vector<char> bin = readAll(cacheDir + "d3d_shaders_sm50.bin");
+            const unsigned vendor = gpu.vendor, device = gpu.device;
+            std::thread([idx = std::move(idx), bin = std::move(bin), cacheDir, stampText = std::string(stamp), vendor, device]()
+            {
+                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                const auto t0 = std::chrono::steady_clock::now();
+                HMODULE d3d = LoadLibraryW(L"d3d11.dll"), dxgi = LoadLibraryW(L"dxgi.dll");
+                using CreateDeviceFn = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
+                                                         ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+                using FactoryFn = HRESULT(WINAPI *)(REFIID, void **);
+                auto create = d3d ? reinterpret_cast<CreateDeviceFn>(GetProcAddress(d3d, "D3D11CreateDevice")) : nullptr;
+                auto factoryFn = dxgi ? reinterpret_cast<FactoryFn>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
+                IDXGIAdapter1 *adapter = nullptr;
+                IDXGIFactory1 *factory = nullptr;
+                if (factoryFn && SUCCEEDED(factoryFn(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))))
+                {
+                    IDXGIAdapter1 *a = nullptr;
+                    for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i)
+                    {
+                        DXGI_ADAPTER_DESC1 d{};
+                        a->GetDesc1(&d);
+                        if (!adapter && d.VendorId == vendor && d.DeviceId == device)
+                            adapter = a; // the card PCSX2 draws on (tek_pc_check's main card)
+                        else
+                            a->Release();
+                    }
+                    factory->Release();
+                }
+                ID3D11Device *dev = nullptr;
+                if (!create || FAILED(create(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                             D3D11_SDK_VERSION, &dev, nullptr, nullptr)))
+                {
+                    std::fprintf(stderr, "[shaders] background building: no Direct3D 11 device\n");
+                    if (adapter)
+                        adapter->Release();
+                    return;
+                }
+                int made = 0, failed = 0;
+                for (size_t at = 4; at + 64 <= idx.size(); at += 64)
+                {
+                    uint32_t type = 0, offset = 0, size = 0;
+                    std::memcpy(&type, &idx[at + 52], 4);
+                    std::memcpy(&offset, &idx[at + 56], 4);
+                    std::memcpy(&size, &idx[at + 60], 4);
+                    if (static_cast<uint64_t>(offset) + size > bin.size() || size < 4 || std::memcmp(&bin[offset], "DXBC", 4) != 0)
+                        continue;
+                    HRESULT hr = E_FAIL;
+                    if (type == 0)
+                    {
+                        ID3D11VertexShader *sh = nullptr;
+                        hr = dev->CreateVertexShader(&bin[offset], size, nullptr, &sh);
+                        if (sh) sh->Release();
+                    }
+                    else if (type == 1)
+                    {
+                        ID3D11PixelShader *sh = nullptr;
+                        hr = dev->CreatePixelShader(&bin[offset], size, nullptr, &sh);
+                        if (sh) sh->Release();
+                    }
+                    else if (type == 2)
+                    {
+                        ID3D11ComputeShader *sh = nullptr;
+                        hr = dev->CreateComputeShader(&bin[offset], size, nullptr, &sh);
+                        if (sh) sh->Release();
+                    }
+                    else
+                        continue;
+                    SUCCEEDED(hr) ? ++made : ++failed;
+                    Sleep(1);
+                }
+                dev->Release();
+                if (adapter)
+                    adapter->Release();
+                std::ofstream(cacheDir + "warmed.txt", std::ios::trunc) << stampText << "\n";
+                std::fprintf(stderr, "[shaders] %d built in the background (%d failed) in %lld ms\n", made, failed,
+                             static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+            }).detach();
+        }
+
         void prepareEnvironment()
         {
             const std::string dir = exeDir();
@@ -514,61 +624,16 @@ namespace
             // as the seed (its .bin still starts with the seed's bytes: PCSX2 only adds to it) is removed once, so
             // PCSX2 compiles its own for that card. Test: TEK_TEST_GPU.
             const std::string seedFrom = dir + "pcsx2-gs-bridge\\shader-seed\\", seedTo = dir + "pcsx2-data\\cache\\";
+            // v1.0.11 item 16 (Fable): the seed is DXBC / SPIR-V, the compiler's output before any driver sees it, the same
+            // on every card (an entry is found by its source + settings hash; a card needing another variant compiles
+            // its own). Report 196897 had its NVIDIA glitches with the seed already off, so the v1.0.6 card + driver
+            // test is gone (and nothing is removed any more). PCSX2 checks the cache version itself. Off:
+            // TEK_SHADER_SEED=0 (Safe mode sets it).
             std::string seedWhy;
-            {
-                std::ifstream f(seedFrom + "seed-gpu.txt");
-                unsigned vendor = 0, device = 0;
-                std::string driver, line;
-                while (f && std::getline(f, line))
-                {
-                    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
-                        line.pop_back();
-                    if (line.rfind("vendor=", 0) == 0)
-                        vendor = static_cast<unsigned>(std::strtoul(line.c_str() + 7, nullptr, 16));
-                    else if (line.rfind("device=", 0) == 0)
-                        device = static_cast<unsigned>(std::strtoul(line.c_str() + 7, nullptr, 16));
-                    else if (line.rfind("driver=", 0) == 0)
-                        driver = line.substr(7);
-                }
-                const tek_pc::Gpu &gpu = tek_pc::mainGpu();
-                char made[160];
-                std::snprintf(made, sizeof(made), "%s %04x:%04x, driver %s", tek_pc::vendorName(vendor), vendor, device, driver.c_str());
-                if (!vendor || !device || driver.empty())
-                    seedWhy = "no seed-gpu.txt (which card it was made on)";
-                else if (vendor != gpu.vendor || device != gpu.device)
-                    seedWhy = std::string("made on another graphics card (") + made + ")";
-                else if (driver != gpu.driver)
-                    seedWhy = std::string("made with another driver (") + made + ")";
-            }
+            if (tek_pc::mainGpu().vendor == 0)
+                seedWhy = "unknown graphics card";
             if (!seedWhy.empty())
-            {
-                int removed = 0;
-                for (const char *base : {"d3d_shaders_sm50", "vulkan_shaders"})
-                {
-                    const std::string bin = std::string(base) + ".bin", idx = std::string(base) + ".idx";
-                    std::ifstream seedBin(seedFrom + bin, std::ios::binary), cacheBin(seedTo + bin, std::ios::binary);
-                    if (!seedBin || !cacheBin)
-                        continue;
-                    const std::vector<char> a((std::istreambuf_iterator<char>(seedBin)), std::istreambuf_iterator<char>());
-                    std::vector<char> b(a.size());
-                    cacheBin.read(b.data(), static_cast<std::streamsize>(b.size()));
-                    const bool fromSeed = !a.empty() && cacheBin.gcount() == static_cast<std::streamsize>(a.size()) && a == b;
-                    cacheBin.close();
-                    if (fromSeed)
-                    {
-                        std::error_code rEc;
-                        std::filesystem::remove(seedTo + bin, rEc);
-                        std::filesystem::remove(seedTo + idx, rEc);
-                        ++removed;
-                    }
-                }
-                const tek_pc::Gpu &gpu = tek_pc::mainGpu();
-                const std::string removedNote =
-                    removed ? ", the cache made from it was removed (" + std::to_string(removed) + " of 2): PCSX2 makes its own" : "";
-                std::fprintf(stderr, "[pcsx2gs] shader cache seed not used: %s; this card is %s %04x:%04x, driver %s%s\n",
-                             seedWhy.c_str(), tek_pc::vendorName(gpu.vendor), gpu.vendor, gpu.device, gpu.driver.c_str(),
-                             removedNote.c_str());
-            }
+                std::fprintf(stderr, "[pcsx2gs] shader cache seed not used: %s\n", seedWhy.c_str());
             if (const char *seed = std::getenv("TEK_SHADER_SEED"); !(seed && *seed == '0') && seedWhy.empty())
             {
                 const std::string &from = seedFrom, &to = seedTo;
@@ -591,6 +656,16 @@ namespace
                 }
                 if (copied)
                     std::fprintf(stderr, "[pcsx2gs] shader cache: started from the shipped one (%d of 2), no compiling on first play\n", copied);
+            }
+            // v1.0.11 item 16: the driver's own step (DXBC -> card code) done once in the background (Direct3D 11 only).
+            // Measured Dec 15 on the 9070 XT (fresh cache, new exe name, alley scene): no seed 382 + 222 ms hitches, seed
+            // worst 80 ms, seed + this worst 88 ms: no gain on AMD, so it is a test switch (TEK_SHADER_WARM=1) for a
+            // card where the driver builds at creation (NVIDIA?), not on by default.
+            {
+                const char *r = std::getenv("TEK_PCSX2_RENDERER");
+                const char *w = std::getenv("TEK_SHADER_WARM");
+                if (!(r && *r && std::strcmp(r, "d3d11") != 0) && (w && *w == '1'))
+                    shaderWarmStart(seedTo);
             }
             std::fprintf(stderr, "[pcsx2gs] scale %ux, round sprite 2, blending 2, textures %s%s\\SLUS-20864\n", m_scale, dir.c_str(),
                          pack.c_str());

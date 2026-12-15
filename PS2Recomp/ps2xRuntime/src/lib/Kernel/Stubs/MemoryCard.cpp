@@ -546,6 +546,13 @@ namespace ps2_stubs
         }
     }
 
+    // TeKComps v1.0.11 (item 24): is this file on the card? (the game's card check, punisher_overrides.cpp tek_cardCheck)
+    bool tekCardFileExists(int32_t port, const char *relative)
+    {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(getMcRootPath(port) / relative, ec) && !ec;
+    }
+
     MemoryCardDebugSnapshot getMemoryCardDebugSnapshot()
     {
         MemoryCardDebugSnapshot snapshot{};

@@ -767,7 +767,18 @@ namespace ps2_stubs
             {
                 tek_framelog::Timer timer("gs-readback", 0.5, pixels);
                 ok = gpu->withRecentLocalMemory(readPixels);
-                if (!ok) // no copy yet (the first read): one fresh copy now (waits for the renderer once)
+                if (!ok && (img.psm == 0x30u || img.psm == 0x31u))
+                {
+                    // v1.0.11 item 14: no copy yet for a depth read (the light-flare test). withRecentLocalMemory has
+                    // asked for one (it comes after the next present); until then answer "nearest depth", so the flare
+                    // stays hidden for a picture or two. The game itself returns 0x4B7FFFFF when its read fails, so it
+                    // knows this answer. The fresh copy below made the game wait 126 ms for the renderer.
+                    const uint32_t nearest = 0x00FFFFFFu;
+                    for (uint32_t i = 0; i < pixels; ++i)
+                        std::memcpy(dst + i * 4u, &nearest, 4u);
+                    ok = true;
+                }
+                if (!ok) // no copy yet (the first color read): one fresh copy now (waits for the renderer once)
                 {
                     std::vector<uint8_t> fresh;
                     gpu->snapshotVram(fresh);

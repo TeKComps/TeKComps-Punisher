@@ -2,7 +2,7 @@ r"""Release check for TeKComps Punisher (TeKComps Release Rules, section 3). Exi
 
 Usage: python -I release_check.py <release folder holding the -windows-x64.zip and the -source.zip>
          [--disc <the player's extracted disc folder>] [--schema <recomplauncher.schema.json>] [--pylib <folder>]
-         [--repo <the engine2-src git folder>]
+         [--repo <the engine2-src git folder>] [--dev-pack <TeK's ...\textures-hd\SLUS-20864\replacements>]
 
 Fails when:
   - with --disc: any line of the game's text tables (12+ bytes, every language, read from the disc on this PC and
@@ -17,6 +17,9 @@ Fails when:
     swap tables, achievement pictures or sounds, fonts made from the game);
   - a token/secret or personal path is in a text file (GitHub/AWS/OpenAI/Anthropic/Slack key patterns, private keys,
     the Oz API key, paths into TeK's own user folder, gmail addresses);
+  - with --disc (v1.0.11): a line of the HD recipe (the zip's level-recipe.tsv) names a disc texture whose PCSX2 hash
+    isn't the replacement's name (tools/hd-textures/check-recipe-hash.py: no dev pack needed); with --dev-pack also
+    the ~40 lines the hash can't tell are compared with TeK's own HD pack (check-recipe.ps1 -Names);
   - LICENSE.txt, NOTICES.md or the -source.zip is missing;
   - recomplauncher.json is not at the top of the zip, fails the RecompLauncher schema (with --schema), or names a
     program that isn't in the zip;
@@ -24,11 +27,14 @@ Fails when:
     the install/data folders (AppData, Documents, the registry, Start menu, uninstall entries, admin rights).
 """
 import argparse
+import subprocess
+import tempfile
 import fnmatch
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import zipfile
 
@@ -299,6 +305,46 @@ def check_zip(zp, fails, disc, kind, oz_key, text=None):
     return z, {i.filename for i in names}
 
 
+def check_recipe(a, zip_name, fails):
+    """v1.0.11: every HD recipe line must make the picture the game shows. The recipe is the one in the zip (the
+    source tree's when the zip has none). check-recipe-hash.py proves a line from PCSX2's own hashes in its name;
+    the lines it can't tell (=sheet, =fit, true-color, no palette: ~40) go to check-recipe.ps1 with TeK's dev pack."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    tools = os.path.join(os.path.dirname(here), 'hd-textures')
+    tmp = tempfile.mkdtemp(prefix='tek-recipe-')
+    recipe = os.path.join(os.path.dirname(here), 'scripts', 'hd', 'level-recipe.tsv')
+    with zipfile.ZipFile(os.path.join(a.folder, zip_name)) as z:
+        inzip = [n for n in z.namelist() if n.replace('\\', '/').lower().endswith('scripts/hd/level-recipe.tsv')]
+        if inzip:
+            recipe = os.path.join(tmp, 'level-recipe.tsv')
+            with open(recipe, 'wb') as f:
+                f.write(z.read(inzip[0]))
+        else:
+            fails.append('the zip has no tools/scripts/hd/level-recipe.tsv (the HD step needs it)')
+    cant = os.path.join(tmp, 'cant-tell.txt')
+    r = subprocess.run([sys.executable, '-I', os.path.join(tools, 'check-recipe-hash.py'), a.disc, recipe,
+                        '--cant-tell-out', cant], capture_output=True, text=True)
+    out = (r.stdout or '').strip().splitlines()
+    print('  ' + (out[0] if out else 'recipe hash check: no output'))
+    if r.returncode:
+        fails.append('HD recipe: lines whose disc texture has another PCSX2 hash: ' + '; '.join(l.strip() for l in out[1:6])
+                     + (' ...' if len(out) > 6 else '') + (r.stderr or '')[-300:])
+    if a.dev_pack and os.path.exists(cant):
+        ps = os.path.join(tools, 'check-recipe.ps1')
+        r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps, '-Disc', a.disc,
+                            '-DevPack', a.dev_pack, '-Python', sys.executable, '-Recipe', recipe, '-Names', cant],
+                           capture_output=True, text=True)
+        out = (r.stdout or '').strip().splitlines()
+        print('  ' + (out[0] if out else 'recipe check: no output'))
+        if r.returncode:
+            fails.append('HD recipe: lines that make the wrong picture: ' + '; '.join(l.strip() for l in out[1:6]) +
+                         (' ...' if len(out) > 6 else '') + (r.stderr or '')[:300])
+    elif not a.dev_pack:
+        print('  (no --dev-pack: the %s lines the hash check can\'t tell were not compared with TeK\'s HD pack)'
+              % (sum(1 for _ in open(cant, encoding='utf-8')) if os.path.exists(cant) else '?'))
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('folder')
@@ -308,6 +354,8 @@ def main():
     ap.add_argument('--repo', help='with --disc: also scan every file git tracks here for game text')
     ap.add_argument('--secret-file', help='a file holding a secret (an API key): the release must not contain it '
                     '(compared only, never printed). Also from the TEK_SECRET_FILE environment variable')
+    ap.add_argument('--dev-pack', help='with --disc: TeK\'s own HD pack (...\\textures-hd\\SLUS-20864\\replacements): every '
+                    'HD recipe line the PCSX2 hash check can\'t tell must make the picture the game shows (check-recipe.ps1)')
     a = ap.parse_args()
     fails = []
     zips = [f for f in os.listdir(a.folder) if f.endswith('-windows-x64.zip')]
@@ -338,6 +386,10 @@ def main():
             print('  repo: %d tracked files scanned for game text' % scan_repo(a.repo, text, fails))
     else:
         text = None
+    if a.dev_pack and not a.disc:
+        fails.append('--dev-pack needs --disc')
+    if a.disc:
+        check_recipe(a, zips[0], fails)
     oz_key = None
     kp = a.secret_file or os.environ.get('TEK_SECRET_FILE', '')
     if kp and os.path.exists(kp):

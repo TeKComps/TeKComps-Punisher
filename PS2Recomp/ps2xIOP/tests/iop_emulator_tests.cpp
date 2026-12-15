@@ -911,6 +911,24 @@ int main()
     if (!expect(stopResult == 0, "Emulated module stop result mismatch")) return 1;
     if (!expect(iop.debugSnapshot().emulatorLoadedModules == 0u, "Module was not released")) return 1;
 
+    // TeKComps v1.0.11: load + stop gives the module space back (The Punisher loads one sound module per movie; from
+    // the 4th movie in one run the old code refused it: "module arena exhausted", no movie sound). A relocatable copy
+    // of the test module, so the loader has to find a place for it.
+    writeMinimalIrx(host, 0x100u);
+    {
+        const uint16_t relocatable = 0xFF80u; // ET_SCE_IOPRELEXEC
+        const uint32_t zero = 0u;
+        std::memcpy(host.guest.data() + 0x100u + offsetof(ElfHeader, type), &relocatable, 2u);
+        std::memcpy(host.guest.data() + 0x100u + offsetof(ElfHeader, entry), &zero, 4u);
+        std::memcpy(host.guest.data() + 0x100u + sizeof(ElfHeader) + offsetof(ProgramHeader, vaddr), &zero, 4u);
+        for (int i = 0; i < 20000; ++i)
+        {
+            const ModuleLoadResult again = iop.loadModuleBuffer(0x100u);
+            if (!expect(again.moduleId > 0 && again.startResult == 7, "A stopped module's space was not reused")) return 1;
+            if (!expect(iop.stopModule(again.moduleId), "Repeated stop failed")) return 1;
+        }
+    }
+
     constexpr uint32_t rpcSid = 0xF00DCAFEu;
     writeRpcServerIrx(host, 0x100u);
     const ModuleLoadResult rpcModule = iop.loadModuleBuffer(0x100u);

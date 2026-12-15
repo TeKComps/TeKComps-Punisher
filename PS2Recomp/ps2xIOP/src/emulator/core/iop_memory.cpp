@@ -420,7 +420,9 @@ namespace ps2x::iop::detail
             return address;
         }
 
-        uint32_t candidate = alignUp(m_heapCursor, alignment);
+        // TeKComps v1.0.11: the lowest free place that fits, like the console's AllocSysMemory. It used to start at the
+        // highest address ever used, so freed blocks were never used again: each movie ate ~16 KB of IOP memory.
+        uint32_t candidate = alignUp(HeapBase, alignment);
         for (;;)
         {
             bool overlap = false;
@@ -440,7 +442,6 @@ namespace ps2x::iop::detail
             return 0u;
         m_allocations.push_back({candidate, size});
         markOwned(candidate, size);
-        m_heapCursor = std::max(m_heapCursor, candidate + size);
         return candidate;
     }
 
@@ -460,7 +461,19 @@ namespace ps2x::iop::detail
 
     uint32_t IopMemory::maxFreeMemory() const
     {
-        return m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
+        std::vector<Allocation> blocks = m_allocations;
+        std::sort(blocks.begin(), blocks.end(),
+                  [](const Allocation &a, const Allocation &b) { return a.address < b.address; });
+        uint32_t largest = 0u, from = HeapBase;
+        for (const Allocation &block : blocks)
+        {
+            if (block.address + block.size <= HeapBase || block.address >= HeapLimit)
+                continue; // fixed blocks outside the heap
+            if (block.address > from)
+                largest = std::max(largest, block.address - from);
+            from = std::max(from, block.address + block.size);
+        }
+        return from < HeapLimit ? std::max(largest, HeapLimit - from) : largest;
     }
 
     std::optional<IopMemory::Allocation> IopMemory::allocationContaining(uint32_t address) const

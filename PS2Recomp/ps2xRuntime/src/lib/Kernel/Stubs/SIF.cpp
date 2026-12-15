@@ -366,7 +366,11 @@ namespace ps2_stubs
     {
         (void)rdram;
         const uint32_t addr = getRegU32(ctx, 4);
-        setReturnS32(ctx, runtime && runtime->freeIopMemory(addr) ? 0 : -1);
+        const bool freed = runtime && runtime->freeIopMemory(addr);
+        if (std::getenv("TEK_SIFCMD_LOG"))
+            std::cerr << "[sif-heap] sceSifFreeIopHeap(0x" << std::hex << addr << ") " << (freed ? "freed" : "NOT FOUND") << " ra=0x"
+                      << getRegU32(ctx, 31) << std::dec << std::endl;
+        setReturnS32(ctx, freed ? 0 : -1);
     }
 
     void sceSifFreeSysMemory(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

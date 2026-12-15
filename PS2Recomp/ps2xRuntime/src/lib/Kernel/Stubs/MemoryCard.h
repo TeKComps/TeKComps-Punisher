@@ -10,6 +10,8 @@
 
 namespace ps2_stubs
 {
+    bool tekCardFileExists(int32_t port, const char *relative); // TeKComps v1.0.11 (item 24)
+
 
     struct MemoryCardDebugOpenFile
     {

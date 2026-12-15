@@ -21,9 +21,10 @@ Reports that skip these steps, or that come from a patched or downloaded disc im
 - The game pauses while the menu is open. F1, Esc or the controller's B closes it.
 - Pages: Display, Performance, Graphics, Controls, Audio, Gameplay, Achievements, About.
 - Every setting has a line under it that says what it does.
-- A change is saved right away. If "restart to apply" shows next to it, it's used from the next start: close the
-  game and start it again.
-- F1 > Controls: "Keyboard plays as" and "Mouse look" work right away since v1.0.10 (no restart).
+- A change is saved right away, and most settings work right away (since v1.0.11 also Window / Borderless, Monitor,
+  VSync, Game clock and Achievement sound). If "restart to apply" shows next to one, an amber "Restart now" button
+  shows at the bottom of F1: it asks first (anything since your last save is lost), then the game starts again with
+  the new setting. Or close the game and start it again yourself.
 - The same settings are also in a window before the game starts: start TeKComps Punisher.exe with --settings.
 - The settings file is recompdata\game\settings.toml (you don't need to edit it).
 - A small "F1  Settings" sign shows at the bottom right a few seconds after each start, as a reminder.
@@ -50,6 +51,8 @@ picked). It sets the graphics settings that work best on that kind of card:
   left out (they show the normal texture): the graphics card stopped partway.
   v1.0.10: the HD step now works in batches of 300 pictures. When the graphics card stops partway, the wrong pictures
   are made again after a short pause, then in smaller pieces, then with a second model, instead of being left out.
+  v1.0.11: pictures that still fail are split into smaller and smaller groups until only the one that knocks the
+  card out is left out, and they are tried again after you play. The HD step runs on your dedicated graphics card.
   This is NOT TESTED ON AN NVIDIA CARD YET, so HD still starts off on NVIDIA.
   Want to try it? 1) Update your NVIDIA driver (616 and 617 have the bug). 2) Hold Shift while starting TeKComps
      Punisher and say Yes to build again from your disc image with the HD look: that makes the HD textures again
@@ -57,19 +60,21 @@ picked). It sets the graphics settings that work best on that kind of card:
      if the textures look right or not, and send the setup log.
 - If you picked your settings before v1.0.7, nothing changes for you automatically: on NVIDIA turn HD textures off
   yourself (F1 > Graphics) unless you built the HD textures again with v1.0.8 or newer as above.
-- These settings are used from the NEXT start (the screen says so). The start where you pick still uses what you
-  had before.
+- After you pick, the game starts once more by itself to use them (the screen says so).
+- On a screen over 1440 pixels high (4K) the screen also offers "Sharper for this 4K screen": 5x resolution with the
+  Direct picture path.
 - "Keep my settings" changes nothing.
 - FSR 4, frame generation and Anti-Lag 2 are AMD-only: F1 greys them out on other cards and says why.
-- The first start of a new version with Vulkan output + FSR + frame generation takes about 25 seconds (the graphics
-  driver builds its shaders once). Since v1.0.10 Windows no longer calls the game "Not responding" while it waits.
-  Let it finish: the next starts take under a second.
+- The first start of a new version with Vulkan output + FSR + frame generation: the graphics driver builds its
+  shaders once (about 25 seconds). Since v1.0.11 that happens in the background: the game plays on, the title bar
+  says "Preparing AMD FSR (first start only)", and FSR and frame generation turn on by themselves when it's done.
 - If you change graphics cards, the screen shows again.
 - Updating TeKComps keeps your saves and settings. Unzip the new version next to the old one and start it: it offers
   to bring over your saves, settings, achievements, screenshots, game files and HD textures, and builds from them (no
   disc image needed). Or unzip it over the old folder. See README.md, "Updating".
   The HD textures aren't made again when the new version makes them the same way; a pack that is missing pictures is
-  made again. A failed update (no internet, not enough space, a closed window) keeps your old version playable.
+  made again. (v1.0.11 makes about 600 HD pictures from better matches, so the HD textures are made once more after
+  updating to it: 10 to 20 minutes on a fast graphics card, up to an hour on others.) A failed update (no internet, not enough space, a closed window) keeps your old version playable.
 - Holding Shift while starting builds the game again from your disc image, and makes the HD textures again too.
 
 

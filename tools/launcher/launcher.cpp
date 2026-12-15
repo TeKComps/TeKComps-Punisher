@@ -20,6 +20,8 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <string>
 #include <vector>
@@ -89,6 +91,58 @@ static void placeTestWindows()
         }
     }
     if (g_testScreenSet || g_testNoFocus)
+        g_testHook = SetWindowsHookExW(WH_CBT, testWindowHook, nullptr, GetCurrentThreadId());
+}
+
+// v1.0.11 (Dec 15, 2026): players' first-start boxes (pick the disc image, the one-time build, the questions) opened on
+// the main screen even when the game plays on another one (README Known issues). Now they go where the game goes: the
+// game's own screen setting (settings.toml "monitor", older "screen"), or on a first start (no settings yet) the
+// screen the mouse is on (where the player started it). The tests' TEK_MONITOR still wins. Nothing moves on one screen.
+static void placePlayerWindows(const std::wstring &settingsFile)
+{
+    if (g_testScreenSet)
+        return;
+    std::vector<MONITORINFO> screens;
+    EnumDisplayMonitors(nullptr, nullptr, addMonitor, reinterpret_cast<LPARAM>(&screens));
+    if (screens.size() < 2)
+        return;
+    int want = 0; // 1-based, the game's order (main screen first)
+    if (FILE *f = _wfopen(settingsFile.c_str(), L"rb"))
+    {
+        char line[512];
+        while (fgets(line, sizeof(line), f))
+        {
+            const char *q = line;
+            while (*q == ' ' || *q == '\t')
+                ++q;
+            for (const char *key : {"monitor", "screen"})
+            {
+                const size_t n = strlen(key);
+                if (strncmp(q, key, n) == 0 && (q[n] == ' ' || q[n] == '=' || q[n] == '\t'))
+                {
+                    const char *e = strchr(q, '=');
+                    if (e && !want)
+                        want = atoi(e + 1);
+                }
+            }
+        }
+        fclose(f);
+    }
+    if (want < 1)
+    {
+        POINT pt{};
+        GetCursorPos(&pt);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi))
+            for (size_t i = 0; i < screens.size(); ++i)
+                if (EqualRect(&screens[i].rcMonitor, &mi.rcMonitor))
+                    want = (int)i + 1;
+    }
+    if (want < 2 || want > (int)screens.size())
+        return; // the main screen: Windows puts the boxes there anyway
+    g_testScreen = screens[want - 1].rcWork;
+    g_testScreenSet = true;
+    if (!g_testHook)
         g_testHook = SetWindowsHookExW(WH_CBT, testWindowHook, nullptr, GetCurrentThreadId());
 }
 
@@ -474,6 +528,12 @@ static bool builtWithHd(const std::wstring &data)
     return jsonField(readSmallFile(data + L"\\setup\\install.json"), "hud").rfind("true", 0) == 0;
 }
 
+// v1.0.11: the earlier build was made without the HD intro (--no-hd-intro): an update keeps that
+static bool builtWithoutHdIntro(const std::wstring &data)
+{
+    return jsonField(readSmallFile(data + L"\\setup\\install.json"), "hd_intro").rfind("false", 0) == 0;
+}
+
 // v1.0.10 (review E1): the earlier build was made without achievements (--no-achievements): an update keeps that
 static bool builtWithoutAchievements(const std::wstring &data)
 {
@@ -565,6 +625,7 @@ static bool buildForUpdate(const std::wstring &from)
     if (from.empty()) args.push_back(L"--rebuild");
     else { args.push_back(L"--import-from"); args.push_back(from); }
     if (builtWithHd(source)) args.push_back(L"--hud");
+    if (builtWithHd(source) && builtWithoutHdIntro(source)) args.push_back(L"--no-hd-intro");
     if (builtWithoutAchievements(source)) args.push_back(L"--no-achievements");
     if (std::wstring testFile; updateTest(testFile))
     {
@@ -667,14 +728,22 @@ static bool firstStart(std::wstring game, bool rebuild, const std::vector<std::w
         MessageBoxW(nullptr,
                     L"Also make the HD look? (Recommended)\n\nHD textures for every level and the HD intro movie, made "
                     L"from your disc on your graphics card. It downloads Real-ESRGAN (45 MB) and texconv (1 MB) from "
-                    L"github.com, checked by their SHA-256, and adds about 10 minutes on a fast graphics card (longer on slower ones; every HD picture is checked), only this once.\n\n"
+                    L"github.com, checked by their SHA-256, and adds 10 to 20 minutes on a fast graphics card (up to an hour on others; every HD picture is checked), only this once.\n\n"
                     L"No: the game is built without them (the PC key pictures and HD fonts are made either way). "
                     L"To add them later, hold Shift while starting TeKComps Punisher.\n\n"
                     L"NVIDIA graphics cards: HD textures start OFF on NVIDIA for now. Update your NVIDIA driver first "
                     L"(drivers 616 and 617 have a known bug that crashes this step). Every HD picture is now checked, "
                     L"and wrong ones are redone or left out. You can try HD later in F1 > Graphics.",
                     kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES)
+    {
         args.push_back(L"--hud");
+        // v1.0.11 item 13: the intro can be the slowest part on some cards
+        if (MessageBoxW(nullptr,
+                        L"Also make the HD intro movie?\n\nIt can be the slowest part on some graphics cards.\n\n"
+                        L"No: the original intro plays (the HD textures are made either way).",
+                        kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES)
+            args.push_back(L"--no-hd-intro");
+    }
     std::wstring message;
     if (!runPrepareWindow(args, message))
     {
@@ -1258,6 +1327,7 @@ static int play(const std::vector<std::wstring> &args)
         }
     }
     offerGpuPreset(log); // v1.0.6: a tested preset for this graphics card, at the first start
+    bool safeSetHere = false; // v1.0.11: Safe mode set by this play() (for one start: not carried into a restart)
     // v1.0.6 (Dec 10): Safe mode after a crash. The last run crashed (last-run-crashed.txt, written below): offer to
     // start once with the simplest graphics (TEK_SAFE_MODE=1, ps2_host_settings.cpp; settings.toml stays as it is).
     // Tests: no box (TEK_TEST_BUG_REPORT_URL set) = yes; TEK_TEST_SAFE_ANSWER=no = no.
@@ -1290,6 +1360,7 @@ static int play(const std::vector<std::wstring> &args)
                                    : MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES;
             if (yes)
             {
+                safeSetHere = true;
                 SetEnvironmentVariableW(L"TEK_SAFE_MODE", L"1");
                 SetEnvironmentVariableW(L"TEK_SAFE_MODE_WHY", (L"the last run crashed" + (code.empty() ? L"" : L", code " + code)).c_str());
             }
@@ -1298,6 +1369,8 @@ static int play(const std::vector<std::wstring> &args)
                                    : L"[launcher] the last run crashed: Safe mode offered, the player chose a normal start\r\n");
         }
     }
+    // v1.0.11 item 21: F1's Restart now ends the game with 0x00544B52 ("TKR") and this play() starts it again
+    SetEnvironmentVariableW(L"TEK_LAUNCHER_RESTART", L"1");
     const BOOL started = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, inherit, 0, nullptr, dir.c_str(), &si, &pi);
     if (log != INVALID_HANDLE_VALUE)
         CloseHandle(log); // the game holds its own copy
@@ -1363,6 +1436,7 @@ static int play(const std::vector<std::wstring> &args)
             swprintf(line, 200, L"\r\n[launcher] the game ended after %llu min %llu s, exit code %lu (0x%08lX)%ls\r\n",
                      s / 60ull, s % 60ull, (unsigned long)code, (unsigned long)code,
                      code == 0 ? L": closed normally"
+                     : code == 0x00544B52u ? L": restarting (the player pressed Restart now)"
                      : code == 0xE0EE0001u ? L": CRASHED (the game stopped on an error: see logs\\crash-*.txt)"
                      // Dec 14 (v1.0.10): 0xCFFFFFFF = Windows closed it after it stopped responding (no crash file)
                      : code == 0xCFFFFFFFu ? L": FROZE (it stopped responding and Windows closed it)"
@@ -1387,8 +1461,22 @@ static int play(const std::vector<std::wstring> &args)
                 CloseHandle(mf);
             }
         }
-        else if (code == 0)
+        else if (code == 0 || code == 0x00544B52u)
             DeleteFileW(marker.c_str());
+    }
+    if (code == 0x00544B52u)
+    {
+        // v1.0.11: Restart now. The graphics card question is asked again only if still unanswered (offerGpuPreset
+        // checks its file); Safe mode set here was for one start; the save-folder warning was said once already.
+        for (const wchar_t *n : {L"TEK_GPU_ASK", L"TEK_GPU_REMEMBER", L"TEK_GPU_ID"})
+            SetEnvironmentVariableW(n, nullptr);
+        if (safeSetHere)
+        {
+            SetEnvironmentVariableW(L"TEK_SAFE_MODE", nullptr);
+            SetEnvironmentVariableW(L"TEK_SAFE_MODE_WHY", nullptr);
+        }
+        g_saveProblem.clear();
+        return play(args);
     }
     if (code >= 0xC0000000u)
         offerBugReport(code);
@@ -1419,7 +1507,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         else if (value(L"--game", game)) {}
         else if (value(L"--data", data)) {}
         else if (a == L"--rebuild") rebuild = true;
-        else if (a == L"--allow-download" || a == L"--hud" || a == L"--no-achievements" || a == L"--keep-compiler" ||
+        else if (a == L"--allow-download" || a == L"--hud" || a == L"--no-hd-intro" || a == L"--no-achievements" || a == L"--keep-compiler" ||
                  a == L"--fresh")
             setupExtra.push_back(a);
         else if (a == L"--jobs" && i + 1 < argc) { setupExtra.push_back(a); setupExtra.push_back(argv[++i]); }
@@ -1430,6 +1518,18 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
     wchar_t env[32768];
     if (data.empty() && GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", env, 32768)) data = env;
     g_data = data.empty() ? g_install + L"\\recompdata" : data;
+    placePlayerWindows(g_data + L"\\game\\settings.toml");
+    if (GetEnvironmentVariableW(L"TEK_TEST_PLACE_LOG", env, 32768) && env[0])
+    {
+        // tests: write where the boxes would go (no box shown), then stop
+        if (FILE *f = _wfopen(env, L"wb"))
+        {
+            fprintf(f, "placed=%d left=%ld top=%ld right=%ld bottom=%ld\n", g_testScreenSet ? 1 : 0, g_testScreen.left,
+                    g_testScreen.top, g_testScreen.right, g_testScreen.bottom);
+            fclose(f);
+        }
+        return 0;
+    }
     g_python = g_install + L"\\tools\\python\\python.exe";
     g_setup = g_install + L"\\tools\\installer\\setup.py";
 

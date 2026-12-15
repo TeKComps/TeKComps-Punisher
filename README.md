@@ -70,6 +70,14 @@ credits and share your source too.
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
+> **v1.0.11: everything on the fix list from player reports.** The Crackhouse 3rd floor freeze, movies losing their
+> sound after the 3rd one, the save icon, Vulkan + frame generation freezes at every 4:3 / wide change, the first start
+> with frame generation (plays on now while the driver builds), about 600 HD pictures that came out wrong (your HD
+> textures are made once more), NVIDIA laptop HD pictures left out, the split interrogation tip box, controller
+> pictures shown to keyboard players, and the weapon numbers now equal the PS2's to the last bit. New: blurred sides on
+> menus and movies, most settings change right away (Restart now for the rest), controller buttons can be changed
+> ([what's new, and what was tested](../../releases/tag/v1.0.11)).
+>
 > **v1.0.10: no more black shapes on the road, the level movies have sound, and updating is easy and fast now.**
 > With the HD textures on, the street at the start of the first mission had black D and U shapes all over it, on
 > every graphics card: setup made 260 HD textures from the wrong disc picture. Fixed (those 260 are now made from
@@ -308,12 +316,14 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
-- **Still open in v1.0.10:** 260 HD textures (the road and the others that were wrong before) show the normal
-  texture until you've played past them once: the game makes their HD picture after you close it, so they are HD
-  from the next start. HD textures start off on NVIDIA until a player confirms the new batches fill in every
+- **Still open in v1.0.11:** HD textures start off on NVIDIA until a player confirms the new HD step fills in every
   picture (below). "IOP module arena exhausted" lines in the log on an RTX 3070 (not seen on AMD; the cause isn't
-  known yet). A short hitch the first time some effects show (the graphics card builds its shaders once). DualSense
-  (PS5) controller vibration doesn't work yet. Some F1 settings still need a restart (they say so).
+  known yet). A short hitch the first time some effects show can still happen (much shorter now). DualSense (PS5)
+  controller vibration doesn't work yet. Not tested with a real controller: the new button mapping and stick range.
+- **Not bugs (the original game does the same):** with two pistols the HUD shows two ammo numbers, one per gun (R1
+  fires the right one, L1 / keyboard G the left one; any d-pad direction or keyboard 1 to 4 switches to both pistols).
+  The pump shotgun's range is 15 (the pistol's 50), the same as the PS2 game's memory.
+- **Fixed in v1.0.11:** see the [release notes](../../releases/tag/v1.0.11).
 - **Fixed in v1.0.10:**
   - **Black shapes on the road** (the street at the start of the first mission, and about 260 other textures) with
     the HD textures on, on every graphics card. Setup makes the HD textures from your disc, and its list named the
@@ -363,9 +373,6 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   cutscene, before you have control), the picture drops to about 42-55 fps for a couple of seconds: three pauses of
   about a quarter of a second while the game loads the rest of the level. Gameplay after it is a steady 60. It's in
   every version so far and isn't caused by the HD textures; a fix is planned.
-- During an interrogation, the method wheel can still show controller stick pictures. Since v1.0.10 the tip box no
-  longer shows one while you play with the keyboard (the tip text says the keys: W and S to interrogate, W A S D to
-  pick a method). Key pictures are planned.
 - **New in v1.0.5:** your PC gets the same HD look as the developer's: PC key pictures instead of PlayStation buttons,
   HD fonts, HD level textures (about 3,720 of them) and the HD intro, all made from your own disc during setup.
   **Esc** no longer closes the game (it's Back). **The intro always plays** to the end (before, a load hiccup could

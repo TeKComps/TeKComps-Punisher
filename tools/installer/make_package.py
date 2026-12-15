@@ -149,6 +149,7 @@ def main():
                     ('tools/audio/vse2wav.py', 'audio/vse2wav.py'),
                     # v1.0.5: the key pictures, HD fonts, HD level textures and HD intro, made from the player's disc
                     ('tools/hd-textures/upscale-textures.ps1', 'hd-textures/upscale-textures.ps1'),
+                    ('tools/hd-textures/esrgan-gpu.ps1', 'hd-textures/esrgan-gpu.ps1'),
                     ('tools/hd-textures/make-bc7-pack.ps1', 'hd-textures/make-bc7-pack.ps1'),
                     # v1.0.8: every HD picture is checked against its original (upscale-textures.ps1 uses it;
                     # check-hd-pack.ps1 checks a finished pack)

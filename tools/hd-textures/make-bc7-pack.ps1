@@ -8,7 +8,11 @@
 # (BC7 works in 4x4 blocks).
 # -KeepPngFrom <pack>\SLUS-20864: pictures that pack also has (the HUD pack: fonts, icons) stay PNG, so text stays
 # sharp (BC7 is lossy) and tools that edit the font PNGs (hd-fonts\add-ps-buttons.ps1) still work on them.
-param([Parameter(Mandatory)][string]$In, [Parameter(Mandatory)][string]$Out, [string]$Texconv = '', [string]$KeepPngFrom = '')
+# v1.0.11 (Dec 15, 2026): texconv runs as -Parts copies at once (low priority), each on its share of the list (it went
+# through the list one picture at a time, the graphics card waiting while each PNG was read); the BC7 check compares 4
+# pictures at once (hd-compare.ps1 DiffMany). -Progress prints "##progress <done> <total> bc7 <text>" lines for setup.py.
+param([Parameter(Mandatory)][string]$In, [Parameter(Mandatory)][string]$Out, [string]$Texconv = '', [string]$KeepPngFrom = '',
+      [int]$Parts = 3, [switch]$Progress)
 $ErrorActionPreference = 'Stop'
 if (-not $Texconv) { $Texconv = Join-Path $PSScriptRoot '..\texconv\texconv.exe' }
 if (-not (Test-Path -LiteralPath $Texconv)) { throw "texconv.exe not found: $Texconv" }
@@ -30,16 +34,39 @@ foreach ($f in Get-ChildItem -LiteralPath $src -Filter *.png) {
     if ($w -ge 4 -and $h -ge 4 -and ($w % 4) -eq 0 -and ($h % 4) -eq 0) { $bc.Add($f.FullName) }
     else { Copy-Item -LiteralPath $f.FullName $dst -Force; $keep++ }
 }
+function Write-TekProgress([int]$Done, [int]$Total, [string]$Part, [string]$Text) {
+    if ($Progress) { [Console]::Out.WriteLine("##progress $Done $Total $Part $Text") }
+}
 $list = Join-Path $env:TEMP 'tek-bc7-list.txt'
 [IO.File]::WriteAllLines($list, $bc)
 $t0 = Get-Date
-$ErrorActionPreference = 'Continue'
 # -f BC7_UNORM: same numbers as the PNG; --ignore-srgb: without it texconv reads the PNGs' sRGB tag and turns the
 # colors into linear values, which made the whole game dark (Dec 7: red 111 -> 41; TeK saw it); -m 0: every mip level
-& $Texconv -nologo -y --ignore-srgb -f BC7_UNORM -m 0 -o $dst -flist $list 2>&1 | Select-String -Pattern 'ERROR|FAILED' | Select-Object -First 10
-$ErrorActionPreference = 'Stop'
+$n = [Math]::Max(1, [Math]::Min($Parts, $bc.Count))
+$procs = @()
+for ($k = 0; $k -lt $n; $k++) {
+    $share = @(for ($i = $k; $i -lt $bc.Count; $i += $n) { $bc[$i] })
+    if (-not $share.Count) { continue }
+    $pl = Join-Path $env:TEMP "tek-bc7-list-$k.txt"; [IO.File]::WriteAllLines($pl, [string[]]$share)
+    $p = Start-Process -FilePath $Texconv -ArgumentList @('-nologo', '-y', '--ignore-srgb', '-f', 'BC7_UNORM', '-m', '0',
+        '-o', "`"$dst`"", '-flist', "`"$pl`"") -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $env:TEMP "tek-bc7-out-$k.txt") -RedirectStandardError (Join-Path $env:TEMP "tek-bc7-err-$k.txt")
+    try { $p.PriorityClass = 'BelowNormal' } catch {}
+    $procs += $p
+}
+while (@($procs | Where-Object { -not $_.HasExited }).Count) {
+    Start-Sleep -Milliseconds 2000
+    Write-TekProgress @(Get-ChildItem -LiteralPath $dst -Filter *.dds -File -ErrorAction SilentlyContinue).Count $bc.Count 'bc7' 'HD textures packed (BC7)'
+}
+for ($k = 0; $k -lt $n; $k++) {
+    foreach ($o in "tek-bc7-out-$k.txt", "tek-bc7-err-$k.txt", "tek-bc7-list-$k.txt") {
+        $f = Join-Path $env:TEMP $o
+        if ($o -notlike '*list*' -and (Test-Path -LiteralPath $f)) { Select-String -LiteralPath $f -Pattern 'ERROR|FAILED' | Select-Object -First 10 | ForEach-Object { $_.Line } }
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }
+}
 $made = @(Get-ChildItem -LiteralPath $dst -Filter *.dds).Count
-"BC7: $made of $($bc.Count) pictures in $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s; $keep kept as PNG"
+"BC7: $made of $($bc.Count) pictures in $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s ($n texconv at once); $keep kept as PNG"
 # v1.0.8 (Dec 10, 2026): check EVERY BC7 file, not 5. texconv packs BC7 on the graphics card (DirectCompute), and NVIDIA
 # drivers 616/617 have a compute bug (RTX 3070 test: wrong HD pictures in the game). Each new file is decoded back
 # (its full-size level) and compared with its PNG (hd-compare.ps1); a wrong one is replaced by the PNG itself (the
@@ -59,8 +86,24 @@ function Get-Bc7Diff([string]$p) {   # BC7 against its own PNG: a few points off
     $dds = Join-Path $dst "$name.dds"; $back = Join-Path $chk "$name.png"
     if ((Test-Path -LiteralPath $dds) -and (Test-Path -LiteralPath $back)) { try { Compare-HdPicture $p $back } catch { 999 } } else { 999 }
 }
+# all pairs at once, 4 at a time (DiffMany), in parts of 100 for the progress line; a pair without its BC7 file = 999
+function Get-Bc7Diffs([string[]]$Pngs, [string]$Text) {
+    $r = New-Object double[] $Pngs.Count
+    for ($i = 0; $i -lt $Pngs.Count; $i += 100) {
+        $part = @($Pngs[$i..([Math]::Min($Pngs.Count, $i + 100) - 1)])
+        $back = @($part | ForEach-Object { Join-Path $chk ([IO.Path]::GetFileNameWithoutExtension($_) + '.png') })
+        $d = Compare-HdPictures $part $back
+        for ($j = 0; $j -lt $part.Count; $j++) {
+            $dds = Join-Path $dst ([IO.Path]::GetFileNameWithoutExtension($part[$j]) + '.dds')
+            $r[$i + $j] = if (Test-Path -LiteralPath $dds) { $d[$j] } else { 999 }
+        }
+        Write-TekProgress ($i + $part.Count) $Pngs.Count 'bc7check' $Text
+    }
+    ,$r
+}
 $right = 0; $asPng = @(); $redo = @()
-foreach ($p in $bc) { if ((Get-Bc7Diff $p) -le 12) { $right++ } else { $redo += $p } }
+$diffs = if ($bc.Count) { Get-Bc7Diffs ([string[]]$bc) 'HD textures checked' } else { @() }
+for ($i = 0; $i -lt $bc.Count; $i++) { if ($diffs[$i] -le 12) { $right++ } else { $redo += $bc[$i] } }
 # wrong ones: made again on the processor (-nogpu: texconv's graphics card BC7 packing is known to corrupt textures on
 # some cards, Dolphin forum), checked again; still wrong = the PNG itself goes in the pack
 $cpuFixed = 0

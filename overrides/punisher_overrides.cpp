@@ -17,7 +17,9 @@
 #include "runtime/tek_brand.h"
 #include "runtime/tek_content.h"
 #include "runtime/tek_movies.h"
+#include "runtime/tek_pad_map.h"
 #include "runtime/tek_vk_output.h"
+#include "runtime/tek_textbits.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -69,6 +71,17 @@ void tek_sifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     ctx->pc = getRegU32(ctx, 31);
     ps2_syscalls::SifStopModule(rdram, ctx, runtime);
+}
+
+// v1.0.11 item 23: sceSifFreeIopHeap(address) at 0x1AA1D8. The function map has no name for it, so the game's own copy
+// ran: it asks whether the IOP heap library was started (0x42D890, -1 in the game file, set to 0 only by the original
+// sceSifInitIopHeap, a stub here), skipped the free and said "fine". Every movie's sound module buffer stayed taken
+// (found by the PUNISHER FABLE session). Not by setting the flag: the original would then call an RPC server never bound.
+namespace ps2_stubs { void sceSifFreeIopHeap(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime); }
+void tek_sifFreeIopHeap(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    ctx->pc = getRegU32(ctx, 31);
+    ps2_stubs::sceSifFreeIopHeap(rdram, ctx, runtime);
 }
 
 // RADTimerRead 0x336568 (Bink's clock, milliseconds; Dec 7 night, TeK: "movies must play fully at any refresh rate"):
@@ -334,6 +347,38 @@ namespace
     constexpr uint32_t kTekCHeapEnd = 0x01F88A80u;
     std::atomic<uint32_t> g_tekCHeapNext{kTekCHeapBase};
 }
+// TeKComps v1.0.11 (item 24): the save folder's icon. The game keeps its icon's name in a strdup copy at 0x1A5F720; the
+// clamped C heap made strdup return 0, so new cards had no icon, a card with one (PS2, PCSX2) failed the check (9 files
+// counted), and a new profile could take over the icon file. The name's source is a constant in the game (0x453EB0,
+// "rf_psx2_icon.ico"), so the slot can point at the constant. Cards made before v1.0.11 have no icon: the check gets an
+// empty slot for those (as it always had), so they stay valid. Set BEFORE the game's function (generated functions can
+// return half way, so "restore after" is not reliable). Found by the PUNISHER FABLE session.
+namespace ps2_stubs { bool tekCardFileExists(int32_t port, const char *relative); }
+namespace { constexpr uint32_t kTekIconSlot = 0x01A5F720u, kTekIconName = 0x00453EB0u; }
+PS2Runtime::RecompiledFunction g_tekCardCheck = nullptr, g_tekCardMake = nullptr, g_tekCardPick = nullptr;
+static void tekSetIconSlot(uint8_t *rdram, uint32_t value)
+{
+    if (uint8_t *p = getMemPtr(rdram, kTekIconSlot))
+        std::memcpy(p, &value, 4);
+}
+void tek_cardCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) // sub_1DDBE0(port | slot << 8)
+{
+    const int32_t port = static_cast<int32_t>(GPR_U32(ctx, 4) & 0xFFu);
+    const bool icon = ps2_stubs::tekCardFileExists(port, "BASLUS-20864vol/rf_psx2_icon.ico");
+    tekSetIconSlot(rdram, icon ? kTekIconName : 0u);
+    g_tekCardCheck(rdram, ctx, runtime);
+}
+void tek_cardMake(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) // sub_1DD8D0: makes the save folder
+{
+    tekSetIconSlot(rdram, kTekIconName);
+    g_tekCardMake(rdram, ctx, runtime);
+}
+void tek_cardPick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) // sub_2E89A0: never take the icon for a profile
+{
+    tekSetIconSlot(rdram, kTekIconName);
+    g_tekCardPick(rdram, ctx, runtime);
+}
+
 void tek_calloc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint64_t n = GPR_U32(ctx, 5);
@@ -381,6 +426,9 @@ namespace
         {48u, 0x84a515e1b124526aull, "options changed: save them"},
         {38u, 0x36444a445d899673ull, "use the new card for autosaves"},
         {70u, 0x149c831807834ad4ull, "enable autosave"},
+        // v1.0.11: the new profile's last question (it opened on NO: a quick press made no profile, item 24's test).
+        // Its line is the only one in the game's text (all 4 languages) that ends in "%s)?", so the 2 characters do.
+        {2u, 0x07dd8907b4a331a1ull, "save profile"},
     };
     uint64_t tekFnv1a64(const uint8_t *p, size_t n)
     {
@@ -445,6 +493,58 @@ void tek_drawPicture(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         }
     }
     g_tekDrawPicture(rdram, ctx, runtime);
+}
+
+// v1.0.11 item 19: the message box (0x124A10; a1 = the message, +0xC4 = its picture handle or -1). The interrogation
+// tip ("Use W, A, S or D to pick an interrogation method") shows the controller stick picture (arrow_stick.tga, its
+// handle at 0x4344C0): left out while keyboard words are on, so the box is also sized without it. The handle goes
+// back after the call; if the game's code left the call early (a thread switch), it goes back on the next call.
+PS2Runtime::RecompiledFunction g_tekMessageBox = nullptr;
+void tek_messageBox(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    static uint32_t s_pendingAt = 0, s_pendingHandle = 0;
+    const uint32_t none = 0xFFFFFFFFu;
+    if (s_pendingAt)
+    {
+        if (uint8_t *p = getMemPtr(rdram, s_pendingAt))
+        {
+            uint32_t now = 0;
+            std::memcpy(&now, p, 4);
+            if (now == none)
+                std::memcpy(p, &s_pendingHandle, 4);
+        }
+        s_pendingAt = 0;
+    }
+    static const bool keepStick = [] { const char *v = std::getenv("TEK_INTERROGATION_STICK"); return v && *v == '1'; }();
+    const uint32_t pictureAt = GPR_U32(ctx, 5) + 0xC4u;
+    uint8_t *picture = getMemPtr(rdram, pictureAt);
+    const uint8_t *stickAt = getMemPtr(rdram, 0x004344C0u);
+    uint32_t now = 0, stick = 0;
+    if (picture && stickAt)
+    {
+        std::memcpy(&now, picture, 4);
+        std::memcpy(&stick, stickAt, 4);
+    }
+    const bool hide = !keepStick && picture && stickAt && now == stick && static_cast<int32_t>(stick) > 0 &&
+                      ps2_text_swaps::pcWordsWanted();
+    if (!hide)
+    {
+        g_tekMessageBox(rdram, ctx, runtime);
+        return;
+    }
+    static int s_said = 0;
+    if (s_said++ < 3)
+        std::cerr << "[interrogation] the tip box's stick picture is left out (keyboard words)" << std::endl;
+    const uint32_t returnTo = getRegU32(ctx, 31);
+    std::memcpy(picture, &none, 4);
+    g_tekMessageBox(rdram, ctx, runtime);
+    if (ctx->pc == returnTo)
+        std::memcpy(picture, &now, 4);
+    else
+    {
+        s_pendingAt = pictureAt;
+        s_pendingHandle = now;
+    }
 }
 
 void tek_strtod(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
@@ -717,6 +817,337 @@ void tek_animClockFix(uint8_t *rdram, uint32_t before)
     std::memcpy(rdram + 0x5EC178u, &fixed, 4);
 }
 
+// TEST ONLY (v1.0.11, items 32 / 33; Fable's v1011-fable-level-start.md): start a test run in a level part.
+// TEK_START_LEVEL=nycrack3.rfl asks for that level from a menu (the console's "level" as plain writes),
+// TEK_START_POS=x,y,z moves the player there (the console's "teleport", 0x14B6E0), TEK_START_EVENT=0x14000D6 fires that
+// level event (0x257A60, what a trigger box calls), TEK_START_SAFE=1 the player can't be hurt. A game function runs by
+// letting the game make the call: ctx->pc = the function, returning to 0x15D900 (the main loop after the frame clock).
+// Test memory card only: a level start can autosave.
+static uint32_t tekRd(uint8_t *r, uint32_t a) { uint32_t v = 0; std::memcpy(&v, r + (a & 0x1FFFFFFu), 4); return v; }
+static void tekWr(uint8_t *r, uint32_t a, uint32_t v) { std::memcpy(r + (a & 0x1FFFFFFu), &v, 4); }
+static void tek_levelStart(uint8_t *rdram, R5900Context *ctx)
+{
+    static const char *level = std::getenv("TEK_START_LEVEL");
+    static const char *pos = std::getenv("TEK_START_POS");
+    static const char *event = std::getenv("TEK_START_EVENT");
+    static const bool safe = std::getenv("TEK_START_SAFE") != nullptr;
+    if (!level && !pos && !event)
+        return;
+    static uint32_t lastState = ~0u;
+    static int frames = 0; // frames in this state
+    static bool started = false, moved = false, fired = false, pcSaid = false;
+    const int32_t top = static_cast<int32_t>(tekRd(rdram, 0x42C8C8u));
+    const uint32_t state = (top < 0 || top > 64) ? 0u : tekRd(rdram, 0x4B2FB0u + 4u * static_cast<uint32_t>(top));
+    if (state != lastState)
+    {
+        std::cerr << "[start] game state 0x" << std::hex << state << std::dec << std::endl;
+        lastState = state;
+        frames = 0;
+    }
+    ++frames;
+    if (level && !started)
+    {
+        if ((state == 2u || state == 4u) && frames >= 120 && std::strlen(level) < 24)
+        {
+            std::memcpy(rdram + 0x4E3430u, level, std::strlen(level) + 1);
+            std::memcpy(rdram + 0x42CB60u, "loading_bg.tga", 15);
+            tekWr(rdram, 0x4B1B30u, 0u);
+            tekWr(rdram, 0x53A2D8u, 1u);
+            tekWr(rdram, tekRd(rdram, 0x4338C0u) + 0x808u, 0xFFFFFFFFu);
+            tekWr(rdram, 0x4B2FF0u, 0x1Au);
+            rdram[0x4B2FF8u] = rdram[0x4B3000u] = rdram[0x4B3044u] = rdram[0x4B3045u] = 0;
+            started = true;
+            std::cerr << "[start] asked for " << level << std::endl;
+        }
+        return;
+    }
+    const uint32_t player = tekRd(rdram, 0x4B17C8u);
+    if (state != 0x20u || player == 0u || frames < 60)
+        return;
+    if (safe)
+        tekWr(rdram, player + 0x80u, tekRd(rdram, player + 0x80u) | 4u);
+    if (ctx->pc != 0x15D900u) // only when the frame clock has finished and goes back to the main loop
+    {
+        if (!pcSaid)
+        {
+            pcSaid = true;
+            std::cerr << "[start] after the frame clock pc = 0x" << std::hex << ctx->pc << std::dec << " (waiting for 0x15d900)" << std::endl;
+        }
+        return;
+    }
+    if (pos && !moved)
+    {
+        float p[3];
+        moved = true;
+        if (std::sscanf(pos, "%f,%f,%f", &p[0], &p[1], &p[2]) == 3)
+        {
+            std::memcpy(rdram + 0x5EB210u, p, 12);
+            SET_GPR_U32(ctx, 4, player);
+            SET_GPR_U32(ctx, 5, 0x5EB210u);
+            SET_GPR_U32(ctx, 6, 1u);
+            std::cerr << "[start] player moved to " << pos << std::endl;
+            ctx->pc = 0x14B6E0u; // returns to 0x15D900
+            return;
+        }
+    }
+    if (event && !fired && frames >= 180) // 2 s after the move
+    {
+        fired = true;
+        const uint32_t want = static_cast<uint32_t>(std::strtoul(event, nullptr, 0));
+        const uint32_t n = tekRd(rdram, 0x1BF16B0u);
+        for (uint32_t i = 0; i < n && i < 500u; ++i)
+        {
+            const uint32_t e = tekRd(rdram, 0x1BF16B4u + 4u * i);
+            if (e == 0u || tekRd(rdram, e) != want)
+                continue;
+            std::cerr << "[start] event 0x" << std::hex << want << std::dec << " fired" << std::endl;
+            SET_GPR_U32(ctx, 4, e);
+            SET_GPR_S32(ctx, 5, -1);
+            SET_GPR_S32(ctx, 6, -1);
+            SET_GPR_S32(ctx, 7, -1);
+            SET_GPR_U32(ctx, 8, 1u);
+            ctx->pc = 0x257A60u; // returns to 0x15D900
+            return;
+        }
+        std::cerr << "[start] event not in this level (" << n << " events)" << std::endl;
+    }
+}
+
+// TEST ONLY (item 33, TEK_LOG_BLAST=1; Fable's v1011-fable-item33.md "the run that decides it"): every level event that
+// fires (0x257A60), every blast (0x164810, Explode), and every person a blast reaches (0x14A280): health, position, and
+// the death type (+0x824; 0x1E-0x21 = thrown by the blast) after.
+PS2Runtime::RecompiledFunction g_tekEventFire = nullptr, g_tekExplode = nullptr, g_tekBlastHit = nullptr;
+static uint32_t g_tekBlastBodies[4] = {};
+static float g_tekBlastAt = -1.0f;
+static float tekGameSeconds(uint8_t *rdram) { return tekRd(rdram, 0x5EC178u) / 1000.0f; }
+void tek_eventFire(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t e = GPR_U32(ctx, 4);
+    std::fprintf(stderr, "[blast] %.2f s event 0x%X fired (a1 %d t0 %d)\n", tekGameSeconds(rdram), e ? tekRd(rdram, e) : 0u,
+                 static_cast<int>(GPR_U32(ctx, 5)), static_cast<int>(GPR_U32(ctx, 8)));
+    g_tekEventFire(rdram, ctx, runtime);
+}
+void tek_explode(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t e = GPR_U32(ctx, 4);
+    std::fprintf(stderr, "[blast] %.2f s Explode, a0 0x%X (event 0x%X)\n", tekGameSeconds(rdram), e, e ? tekRd(rdram, e) : 0u);
+    g_tekExplode(rdram, ctx, runtime);
+}
+void tek_blastHit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t a0 = GPR_U32(ctx, 4), a1 = GPR_U32(ctx, 5), ra = GPR_U32(ctx, 31);
+    const uint32_t who = a0 ? tekRd(rdram, a0 + 0x10u) : 0u;
+    auto f = [&](uint32_t at) { const uint32_t v = tekRd(rdram, at); float x; std::memcpy(&x, &v, 4); return x; };
+    const uint32_t obj = a0; // the person (Dec 15 run: [a0+0x10] is not a pointer)
+    (void)who;
+    std::fprintf(stderr, "[blast] %.2f s hit a0 0x%X a1 0x%X obj 0x%X: health %.1f (int %d), at %.1f %.1f %.1f, death 0x%X\n",
+                 tekGameSeconds(rdram), a0, a1, obj, f(obj + 0xD4u), static_cast<int>(tekRd(rdram, obj + 0xD4u)), f(obj + 0x18u),
+                 f(obj + 0x1Cu), f(obj + 0x20u), tekRd(rdram, obj + 0x824u));
+    g_tekBlastHit(rdram, ctx, runtime);
+    for (uint32_t &b : g_tekBlastBodies) // followed for 3 s by tek_blastFollow (Fable 33b: did the body fall?)
+        if (b == 0u || b == obj)
+        {
+            b = obj;
+            break;
+        }
+    g_tekBlastAt = tekGameSeconds(rdram);
+    std::fprintf(stderr, "[blast]   after: health %.1f, death 0x%X%s\n", f(obj + 0xD4u), tekRd(rdram, obj + 0x824u),
+                 ctx->pc == ra ? "" : " (not finished yet)");
+}
+
+static void tek_blastFollow(uint8_t *rdram)
+{
+    static float last = -1.0f;
+    const float now = tekGameSeconds(rdram);
+    if (g_tekBlastAt < 0.0f || now - g_tekBlastAt > 3.0f || now - last < 0.1f)
+        return;
+    last = now;
+    auto f = [&](uint32_t at) { const uint32_t v = tekRd(rdram, at); float x; std::memcpy(&x, &v, 4); return x; };
+    for (uint32_t b : g_tekBlastBodies)
+        if (b)
+            std::fprintf(stderr, "[blast] %.2f s body 0x%X at %.2f %.2f %.2f\n", now, b, f(b + 0x18u), f(b + 0x1Cu), f(b + 0x20u));
+}
+
+
+// v1.0.11 items 2 / 3 (Fable's v1011-fable-item2-3c.md): the weapon table (0x1A63A20 + 0x1D0 * weapon) is made once at
+// start-up from weapons.tbl (0x1E3EB0). Our float math rounds to nearest; the PS2's adder and multiplier round
+// differently, so 120 words came out one step off (Colt fire delay 150 ms, PS2 149; spread 1 bit). Each word is set to the
+// PS2's value once the table is complete, only where it holds exactly our value (a changed weapons.tbl is left alone).
+// Checked against the PCSX2 save states: range, damage and clips were already equal.
+struct TekWeaponWord { uint8_t weapon; uint16_t offset; uint32_t ours, ps2; };
+static const TekWeaponWord kTekWeaponWords[] = {
+// Weapon table words (0x1A63A20 + 0x1D0 * weapon + offset) that our float rounding makes different from the PS2.
+// { weapon, offset, what ours has, what the PS2 has }. Left: our snapshots (dec7/i23-a, i23-b). Right: PCSX2 save state 01.
+// Colt 1911
+{ 0, 0x0AC, 0x00000096u, 0x00000095u },
+{ 0, 0x0B0, 0x0000028Au, 0x00000289u },
+{ 0, 0x100, 0xB9BA32ABu, 0xB9BA3555u },
+{ 0, 0x104, 0xBB0BA600u, 0xBB0BA800u },
+{ 0, 0x108, 0x3F7FA62Fu, 0x3F7FA630u },
+// Remington 870
+{ 1, 0x0AC, 0x0000044Cu, 0x0000044Bu },
+{ 1, 0x0B0, 0x0000044Cu, 0x0000044Bu },
+{ 1, 0x108, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 1, 0x10C, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 1, 0x110, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 1, 0x114, 0x3F7F85C3u, 0x3F7F85C4u },
+// Daewoo USAS12
+{ 2, 0x108, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 2, 0x10C, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 2, 0x110, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 2, 0x114, 0x3F7F85C3u, 0x3F7F85C4u },
+// Grenade Launcher
+{ 3, 0x0AC, 0x00000578u, 0x00000577u },
+{ 3, 0x0B0, 0x00001518u, 0x00001517u },
+// LAW
+{ 4, 0x0AC, 0x00000578u, 0x00000577u },
+{ 4, 0x0B0, 0x00001518u, 0x00001517u },
+{ 4, 0x120, 0x3D32B8C3u, 0x3D32B8C2u },
+// Ingram Mac 10
+{ 5, 0x0AC, 0x00000046u, 0x00000045u },
+{ 5, 0x0B0, 0x00000046u, 0x00000045u },
+{ 5, 0x0B8, 0x0000012Cu, 0x0000012Bu },
+{ 5, 0x100, 0xB97F4E66u, 0xB97F5000u },
+{ 5, 0x104, 0xBB9F9100u, 0xBB9F9200u },
+{ 5, 0x108, 0x3F7FA62Fu, 0x3F7FA630u },
+{ 5, 0x110, 0x3F7FFFE6u, 0x3F7FFFE7u },
+{ 5, 0x12C, 0x3E99999Au, 0x3E999999u },
+// OA-93
+{ 6, 0x0AC, 0x00000050u, 0x0000004Fu },
+{ 6, 0x0B0, 0x00000050u, 0x0000004Fu },
+{ 6, 0x100, 0xB94D759Au, 0xB94D7666u },
+{ 6, 0x104, 0xBC006980u, 0xBC006A00u },
+{ 6, 0x108, 0x3F7F99D0u, 0x3F7F99D1u },
+{ 6, 0x114, 0x3F7FA62Fu, 0x3F7FA630u },
+{ 6, 0x124, 0x3E32B8C3u, 0x3E32B8C2u },
+{ 6, 0x12C, 0x3E99999Au, 0x3E999999u },
+// Barret M-95
+{ 7, 0x0AC, 0x00000A28u, 0x00000A27u },
+{ 7, 0x0B0, 0x00000A28u, 0x00000A27u },
+{ 7, 0x120, 0x3DB2B8C3u, 0x3DB2B8C2u },
+// Colt M16A4
+{ 8, 0x100, 0xB93D6B33u, 0xB93D6C00u },
+{ 8, 0x104, 0xBB6CC600u, 0xBB6CC700u },
+{ 8, 0x108, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 8, 0x110, 0x3F7FFD81u, 0x3F7FFD82u },
+{ 8, 0x12C, 0x3E99999Au, 0x3E999999u },
+// AK103
+{ 9, 0x100, 0xB8FC3666u, 0xB8FC34CDu },
+{ 9, 0x104, 0xBB1DA200u, 0xBB1DA100u },
+{ 9, 0x10C, 0x3F7ED249u, 0x3F7ED24Au },
+{ 9, 0x120, 0x3CAB92A7u, 0x3CAB92A6u },
+{ 9, 0x12C, 0x3E99999Au, 0x3E999999u },
+// M-60
+{ 10, 0x108, 0x3F7FA62Fu, 0x3F7FA630u },
+{ 10, 0x10C, 0x3F7E1781u, 0x3F7E1782u },
+{ 10, 0x120, 0x3CAB92A7u, 0x3CAB92A6u },
+{ 10, 0x124, 0x3DFA35DEu, 0x3DFA35DCu },
+// HK MP5/40
+{ 11, 0x0AC, 0x00000050u, 0x0000004Fu },
+{ 11, 0x0B0, 0x00000050u, 0x0000004Fu },
+{ 11, 0x110, 0x3F7FF067u, 0x3F7FF068u },
+// XM-29
+{ 12, 0x100, 0xB9049533u, 0xB904959Au },
+{ 12, 0x104, 0xBBA5BA80u, 0xBBA5BB00u },
+{ 12, 0x108, 0x3F7FA62Fu, 0x3F7FA630u },
+{ 12, 0x114, 0x3F7FA62Fu, 0x3F7FA630u },
+// FlameThrower
+{ 13, 0x0AC, 0x00000050u, 0x0000004Fu },
+{ 13, 0x0B0, 0x00000050u, 0x0000004Fu },
+// Hunter
+{ 14, 0x0AC, 0x0000015Eu, 0x0000015Du },
+{ 14, 0x0B0, 0x0000041Au, 0x00000418u },
+{ 14, 0x108, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 14, 0x10C, 0x3F7ED249u, 0x3F7ED24Au },
+{ 14, 0x120, 0x3C2B92A7u, 0x3C2B92A6u },
+// 357
+{ 15, 0x100, 0xBA3A3400u, 0xBA3A32ABu },
+{ 15, 0x104, 0xBB8BA700u, 0xBB8BA600u },
+{ 15, 0x10C, 0x3F7F35F9u, 0x3F7F35FAu },
+// P90
+{ 16, 0x0AC, 0x00000050u, 0x0000004Fu },
+{ 16, 0x0B0, 0x00000050u, 0x0000004Fu },
+{ 16, 0x108, 0x3F7FCD79u, 0x3F7FCD7Au },
+{ 16, 0x10C, 0x3F7FB487u, 0x3F7FB488u },
+{ 16, 0x12C, 0x3E99999Au, 0x3E999999u },
+// Desert Eagle
+{ 17, 0x0B0, 0x000002BCu, 0x000002BBu },
+{ 17, 0x100, 0xB822BEB8u, 0xB822C000u },
+{ 17, 0x104, 0xBAFE4A00u, 0xBAFE4C00u },
+{ 17, 0x108, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 17, 0x110, 0x3F7FFD81u, 0x3F7FFD82u },
+// BushwackerRifle
+{ 19, 0x100, 0xB8FC3666u, 0xB8FC34CDu },
+{ 19, 0x104, 0xBB1DA200u, 0xBB1DA100u },
+{ 19, 0x10C, 0x3F7ED249u, 0x3F7ED24Au },
+{ 19, 0x120, 0x3CAB92A7u, 0x3CAB92A6u },
+{ 19, 0x12C, 0x3E99999Au, 0x3E999999u },
+// BushwackerShotgun
+{ 20, 0x108, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 20, 0x10C, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 20, 0x110, 0x3F7F85C3u, 0x3F7F85C4u },
+{ 20, 0x114, 0x3F7F85C3u, 0x3F7F85C4u },
+// BushwackerRocket
+{ 21, 0x0AC, 0x00000578u, 0x00000577u },
+{ 21, 0x0B0, 0x000020D0u, 0x000020CFu },
+{ 21, 0x120, 0x3D32B8C3u, 0x3D32B8C2u },
+// Turret
+{ 22, 0x0AC, 0x0000012Cu, 0x0000012Bu },
+{ 22, 0x0B0, 0x0000012Cu, 0x0000012Bu },
+{ 22, 0x108, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 22, 0x10C, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 22, 0x110, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 22, 0x114, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+// Jungle Turret
+{ 23, 0x108, 0x3F7FFE67u, 0x3F7FFE68u },
+{ 23, 0x10C, 0x3F7FFE67u, 0x3F7FFE68u },
+{ 23, 0x110, 0x3F7FFE67u, 0x3F7FFE68u },
+{ 23, 0x114, 0x3F7FFE67u, 0x3F7FFE68u },
+// Automated Turret
+{ 24, 0x0AC, 0x0000012Cu, 0x0000012Bu },
+{ 24, 0x0B0, 0x0000012Cu, 0x0000012Bu },
+{ 24, 0x108, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 24, 0x10C, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 24, 0x110, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 24, 0x114, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+// Tank Main Gun
+{ 25, 0x0AC, 0x0000012Cu, 0x0000012Bu },
+{ 25, 0x0B0, 0x0000189Cu, 0x0000189Bu },
+{ 25, 0x108, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 25, 0x10C, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 25, 0x110, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 25, 0x114, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+// Tank Machinegun
+{ 26, 0x0AC, 0x0000012Cu, 0x0000012Bu },
+{ 26, 0x0B0, 0x0000012Cu, 0x0000012Bu },
+{ 26, 0x108, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 26, 0x10C, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 26, 0x110, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+{ 26, 0x114, 0x3F7FFF1Au, 0x3F7FFF1Bu },
+};
+static void tek_weaponRounding(uint8_t *rdram)
+{
+    static int seen = 0;
+    if (seen > 1)
+        return;
+    if (tekRd(rdram, 0x1A68FD0u) != 27u)
+        return;
+    if (++seen < 2) // one more frame, so the loader has surely finished the last weapon
+        return;
+    int fixed = 0;
+    for (const TekWeaponWord &w : kTekWeaponWords)
+    {
+        const uint32_t at = 0x1A63A20u + 0x1D0u * w.weapon + w.offset;
+        if (tekRd(rdram, at) == w.ours)
+        {
+            tekWr(rdram, at, w.ps2);
+            ++fixed;
+        }
+    }
+    std::cerr << "[weapons] " << fixed << " of " << (sizeof(kTekWeaponWords) / sizeof(kTekWeaponWords[0]))
+              << " rounding differences set to the PS2 values" << std::endl;
+}
+
 void tek_frameClock(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     uint32_t animBefore = 0;
@@ -724,6 +1155,10 @@ void tek_frameClock(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_tekFrameClock(rdram, ctx, runtime);
     if (g_tekAnimClockExact)
         tek_animClockFix(rdram, animBefore);
+    tek_weaponRounding(rdram);
+    tek_levelStart(rdram, ctx);
+    if (g_tekBlastHit)
+        tek_blastFollow(rdram);
     static const bool clockLog = std::getenv("TEK_GAMECLOCK_LOG") != nullptr;
     if (!clockLog)
         return;
@@ -1647,12 +2082,23 @@ namespace
             saved.clear();
             return back;
         };
-        if (mode != lastMode)
+        // v1.0.11 item 20: the pictures follow the controller remap (glyph 0xAF + i = game button i shows the picture of
+        // the controller button it is on now)
+        const tek_pad_map::Map map = tek_pad_map::current();
+        static tek_pad_map::Map lastMap = []
+        {
+            tek_pad_map::Map m{};
+            for (int i = 0; i < tek_pad_map::kCount; ++i)
+                m[i] = i;
+            return m;
+        }();
+        if (mode != lastMode || map != lastMap)
         {
             const size_t back = restoreAll();
             if (back)
                 std::cerr << "[tekcomps] font icons: " << back << " fonts back to their own glyphs" << std::endl;
             lastMode = mode;
+            lastMap = map;
         }
         if (mode == 1)
             return;
@@ -1718,22 +2164,24 @@ namespace
                 const uint8_t c = static_cast<uint8_t>(0xAF + i);
                 // the Xbox glyph's entry (spacing, width, pixel offset), no kerning
                 uint8_t e[16];
-                std::memcpy(e, ram + entryOf(table, kXbox[i]), 16);
+                const uint8_t xbox = kXbox[map[i]];
+                std::memcpy(e, ram + entryOf(table, xbox), 16);
                 const uint32_t noKern = 0xFFFFu;
                 std::memcpy(e + 12, &noKern, 4);
-                uint32_t eu = rd32(u + (kXbox[i] - 32u) * 4u), ev = rd32(v + (kXbox[i] - 32u) * 4u);
+                uint32_t eu = rd32(u + (xbox - 32u) * 4u), ev = rd32(v + (xbox - 32u) * 4u);
                 if (mode == 2)
                 {
                     // the PlayStation cell: its width, the Xbox glyph's gap after it
                     int32_t spacing = 0, width = 0;
                     std::memcpy(&spacing, e, 4);
                     std::memcpy(&width, e + 4, 4);
-                    spacing += static_cast<int32_t>(mine[i]->width) - width;
-                    width = static_cast<int32_t>(mine[i]->width);
+                    const PsCell *cell = mine[map[i]];
+                    spacing += static_cast<int32_t>(cell->width) - width;
+                    width = static_cast<int32_t>(cell->width);
                     std::memcpy(e, &spacing, 4);
                     std::memcpy(e + 4, &width, 4);
-                    eu = mine[i]->u;
-                    ev = mine[i]->v;
+                    eu = cell->u;
+                    ev = cell->v;
                 }
                 std::memcpy(ram + entryOf(table, c), e, 16);
                 std::memcpy(ram + u + (c - 32u) * 4u, &eu, 4);
@@ -1866,8 +2314,194 @@ namespace
         }
     }
 
+    // v1.0.11 item 26 (Fable's v1011-fable-item26.md): the options menu's controls page draws controller.tga (640x370,
+    // 4 bits, 16 grays) with the game's action names right of its lines. Keyboard / mouse: the controller is painted
+    // over (the empty paper on the right mirrored over it) and each line gets the player's key; a controller: the
+    // original pixels go back. In the game's memory only (no game art ships). Checked by size, name and a fingerprint
+    // of the original; anything else is left alone with one log line.
+    void tek_controllerPicture(uint8_t *ram, bool pcWords)
+    {
+        constexpr uint32_t kRecords = 0x5BC858u, kCount = 0x5E9B70u, kRam = 0x2000000u;
+        constexpr int kW = 640, kH = 370;
+        constexpr size_t kBytes = 32 + kW * kH / 2;
+        static std::vector<uint8_t> original; // the game's 118,400 bytes, kept the first time
+        static uint64_t originalHash = 0, paintedHash = 0;
+        static std::string paintedFor;
+        static bool warned = false, said = false;
+        auto rd = [ram](uint32_t a) { uint32_t v = 0; std::memcpy(&v, ram + (a & (kRam - 1)), 4); return v; };
+        auto fnv = [](const uint8_t *p, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull; return h; };
+        // find the picture's record by name
+        const uint32_t count = rd(kCount);
+        // Dec 15 run: a record is +0 the picture's header, +0xC its name; the header is +0 the data, +4 width, +6 height
+        uint32_t data = 0;
+        for (uint32_t i = 0; i < count && i < 4096u; ++i)
+        {
+            const uint32_t rec = kRecords + i * 20u;
+            const uint32_t nameAt = rd(rec + 0x0Cu);
+            if (nameAt < 0x100000u || nameAt >= kRam - 16u || std::strncmp(reinterpret_cast<const char *>(ram + nameAt), "controller.tga", 15) != 0)
+                continue;
+            // +0 = the first picture entry of its .peg; entries are 0x30 bytes: +0 data, +4 width, +6 height, +0x10 name
+            uint32_t hdr = rd(rec);
+            uint16_t w = 0, h = 0;
+            for (int e = 0; e < 256 && hdr >= 0x100000u && hdr < kRam - 0x40u; ++e, hdr += 0x30u)
+                if (std::strncmp(reinterpret_cast<const char *>(ram + hdr + 0x10u), "controller.tga", 15) == 0)
+                {
+                    std::memcpy(&w, ram + hdr + 4u, 2);
+                    std::memcpy(&h, ram + hdr + 6u, 2);
+                    break;
+                }
+            const uint32_t d = hdr ? rd(hdr) : 0u;
+            if (w == kW && h == kH && d >= 0x100000u && d < kRam - kBytes)
+                data = d;
+            else if (!warned)
+            {
+                warned = true;
+                std::cerr << "[tekcomps] controller picture: record " << i << " header 0x" << std::hex << hdr << std::dec << " is " << w << "x" << h
+                          << ", not 640x370: left alone" << std::endl;
+            }
+            break;
+        }
+        if (!data)
+            return;
+        uint8_t *pic = ram + data;
+        const uint64_t now = fnv(pic, kBytes);
+        if (now != paintedHash)
+        {
+            // the game's own picture (first time, or loaded again)
+            if (original.empty())
+            {
+                original.assign(pic, pic + kBytes);
+                originalHash = now;
+                std::cerr << "[tekcomps] controller picture: found at 0x" << std::hex << data << std::dec << " (fingerprint " << std::hex << now
+                          << std::dec << ")" << std::endl;
+            }
+            else if (now != originalHash)
+            {
+                if (!warned)
+                {
+                    warned = true;
+                    std::cerr << "[tekcomps] controller picture: not the picture seen first: left alone" << std::endl;
+                }
+                return;
+            }
+            paintedFor.clear();
+        }
+        // the keys, as the player has them now
+        auto labels = [](const char *action, int most)
+        {
+            const std::string all = tek_live::bindingOrDefault(action);
+            std::string out;
+            int n = 0;
+            size_t at = 0;
+            while (at <= all.size() && n < most)
+            {
+                const size_t comma = all.find(',', at);
+                const std::string one = tek_live::keyLabel(all.substr(at, comma == std::string::npos ? std::string::npos : comma - at));
+                if (!one.empty())
+                {
+                    out += (n ? " / " : "") + one;
+                    ++n;
+                }
+                if (comma == std::string::npos)
+                    break;
+                at = comma + 1;
+            }
+            return out;
+        };
+        struct Row { int y; std::string text; };
+        std::vector<Row> rows;
+        if (pcWords)
+        {
+            const std::string dpad = labels("UP", 1) + " " + labels("DOWN", 1) + " " + labels("LEFT", 1) + " " + labels("RIGHT", 1);
+            rows = {{99, labels("L1", 1)}, {119, labels("L2", 1)}, {139, labels("R2", 1)}, {159, labels("R1", 1)},
+                    {180, labels("TRIANGLE", 2)}, {200, labels("CIRCLE", 2)}, {220, labels("CROSS", 2)}, {241, labels("SQUARE", 2)},
+                    {259, dpad}};
+        }
+        std::string want = pcWords ? "keys" : "pad";
+        for (const Row &r : rows)
+            want += "|" + r.text;
+        if (want == paintedFor)
+            return;
+        std::memcpy(pic, original.data(), kBytes);
+        if (pcWords)
+        {
+            uint8_t *px = pic + 32;
+            auto get = [px](int x, int y) { const uint8_t b = px[(y * kW + x) / 2]; return (x & 1) ? (b >> 4) : (b & 15); };
+            auto put = [px](int x, int y, int c)
+            {
+                uint8_t &b = px[(y * kW + x) / 2];
+                b = (x & 1) ? static_cast<uint8_t>((b & 0x0F) | (c << 4)) : static_cast<uint8_t>((b & 0xF0) | c);
+            };
+            // the controller goes: the empty paper on the right, mirrored
+            for (int y = 0; y < kH; ++y)
+                for (int x = 0; x < 384; ++x)
+                {
+                    int sx = 768 - x;
+                    if (sx > 639)
+                        sx = 1278 - sx;
+                    put(x, y, get(sx, y));
+                }
+            auto text = [&](const std::string &t, int rightX, int centerX, int midY)
+            {
+                std::vector<uint8_t> bits;
+                int w = 0, h = 0;
+                int size = 15;
+                while (size >= 9 && tek_textbits::draw(t, size, bits, w, h) && w > 290)
+                    --size;
+                if (bits.empty())
+                    return;
+                const int x0 = centerX >= 0 ? centerX - w / 2 : rightX - w, y0 = midY - h / 2;
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        if (bits[static_cast<size_t>(y) * w + x] && x0 + x >= 0 && x0 + x < kW && y0 + y >= 0 && y0 + y < kH)
+                            put(x0 + x, y0 + y, 3);
+            };
+            for (const Row &r : rows)
+            {
+                for (int x = 345; x <= 379; ++x)
+                    put(x, r.y, 3);
+                text(r.text, 340, -1, r.y);
+            }
+            text(labels("MOVE_FORWARD", 1) + " " + labels("MOVE_LEFT", 1) + " " + labels("MOVE_BACK", 1) + " " + labels("MOVE_RIGHT", 1), 0, 145, 306);
+            text("Mouse", 0, 357, 306);
+        }
+        paintedHash = fnv(pic, kBytes);
+        paintedFor = want;
+        if (const char *shot = std::getenv("TEK_CONTROLLER_PICTURE_SAVE")) // test: the picture as a .bmp (16-bit palette, 5:5:5)
+        {
+            std::string file = std::string(shot) + (pcWords ? "-keys.bmp" : "-pad.bmp");
+            std::ofstream out(file, std::ios::binary);
+            const uint32_t rowBytes = kW * 3, size = 54 + rowBytes * kH;
+            uint8_t head[54] = {'B', 'M'};
+            auto put32 = [&](int at, uint32_t v) { std::memcpy(head + at, &v, 4); };
+            put32(2, size); put32(10, 54); put32(14, 40); put32(18, kW); put32(22, kH);
+            head[26] = 1; head[28] = 24; put32(34, rowBytes * kH);
+            out.write(reinterpret_cast<char *>(head), 54);
+            std::vector<uint8_t> row(rowBytes);
+            for (int y = kH - 1; y >= 0; --y)
+            {
+                for (int x = 0; x < kW; ++x)
+                {
+                    const uint8_t b = pic[32 + (y * kW + x) / 2];
+                    const int c = (x & 1) ? (b >> 4) : (b & 15);
+                    uint16_t v = 0;
+                    std::memcpy(&v, pic + c * 2, 2);
+                    row[x * 3 + 2] = static_cast<uint8_t>((v & 31) << 3);
+                    row[x * 3 + 1] = static_cast<uint8_t>(((v >> 5) & 31) << 3);
+                    row[x * 3 + 0] = static_cast<uint8_t>(((v >> 10) & 31) << 3);
+                }
+                out.write(reinterpret_cast<char *>(row.data()), rowBytes);
+            }
+        }
+        if (!said || pcWords)
+            std::cerr << "[tekcomps] controller picture: " << (pcWords ? "the player's keys painted on" : "the game's own") << std::endl;
+        said = true;
+    }
+
     void tek_buttonIcons(uint8_t *ram, bool pcWords)
     {
+        if (ram)
+            tek_controllerPicture(ram, pcWords);
         // 1 = keyboard / mouse keys, 0 = Xbox, 2 = PlayStation (only with the pack's PlayStation cells: without them the
         // HD fonts' own 0xAF-0xBC glyphs are TeK's keys, so a controller gets the Xbox ones)
         const int mode = pcWords ? 1 : tek_live::playStationIcons() && !tek_psCells().empty() ? 2 : 0;
@@ -1882,21 +2516,36 @@ namespace
                                               "\xBB", "\xB7", "\xBA", "\xB5", "\xB6", "\xB3", "\xB4"};
         static const char *const kPad[14] = {"\x89", "\x8B", "\x8D", "\x8F", "\x8E", "\x90", "\x88",
                                              "\x8A", "LB", "RB", "\x84", "\x85", "\x82", "\x83"};
+        // v1.0.11 item 20: Xbox text follows the controller remap. kSlot = the slot's game button (tek_pad_map order),
+        // kPadByPhys = the Xbox text of each controller button (tek_pad_map::kPhys order)
+        static const int kSlot[14] = {10, 13, 0, 2, 1, 3, 9, 12, 8, 11, 6, 7, 4, 5};
+        static const char *const kPadByPhys[14] = {"\x8D", "\x8E", "\x8F", "\x90", "\x82", "\x83", "\x84",
+                                                   "\x85", "LB",   "\x88", "\x89", "RB",   "\x8A", "\x8B"};
+        (void)kPad; // the default layout's text, = kPadByPhys[kSlot[i]]
         static int last = -1;
+        static tek_pad_map::Map lastMap{};
         static bool warned = false;
-        if (!ram || last == mode)
+        const tek_pad_map::Map map = tek_pad_map::current();
+        if (!ram || (last == mode && lastMap == map))
             return;
-        // every slot must hold one of the two (else this is not the build we know: touch nothing)
+        // every slot must hold a key or a controller button text (else this is not the build we know: touch nothing)
         auto holds = [ram](uint32_t addr, const char *text)
         {
             char slot[8] = {};
             std::memcpy(slot, text, std::strlen(text));
             return std::memcmp(ram + addr, slot, 8) == 0;
         };
+        auto holdsPad = [&](uint32_t addr)
+        {
+            for (const char *t : kPadByPhys)
+                if (holds(addr, t))
+                    return true;
+            return false;
+        };
         for (int i = 0; i < 14; ++i)
         {
             const uint32_t addr = kTable + static_cast<uint32_t>(i) * 8u;
-            if (!holds(addr, kKeys[i]) && !holds(addr, kPad[i]))
+            if (!holds(addr, kKeys[i]) && !holdsPad(addr))
             {
                 if (!warned)
                     std::cerr << "[tekcomps] button icons: the table at 0x452430 is not the expected one; left alone" << std::endl;
@@ -1909,17 +2558,22 @@ namespace
             char slot[8] = {};
             // keys and PlayStation: the glyph characters (the fonts' 0xAF-0xBC: TeK's keys or the PlayStation cells);
             // Xbox: the Xbox glyphs, LB / RB
-            const char *text = mode == 0 ? kPad[i] : kKeys[i];
+            const char *text = mode == 0 ? kPadByPhys[map[kSlot[i]]] : kKeys[i];
             std::memcpy(slot, text, std::strlen(text));
             std::memcpy(ram + kTable + static_cast<uint32_t>(i) * 8u, slot, 8);
         }
         std::cerr << "[tekcomps] button icons: "
                   << (mode == 1 ? "keyboard / mouse keys" : mode == 2 ? "PlayStation buttons" : "Xbox buttons") << std::endl;
         last = mode;
+        lastMap = map;
     }
 
     void applyPunisher(PS2Runtime &runtime)
     {
+        // v1.0.11 item 14, measured Dec 15 and taken back out: letting the vblank handler's CSR read / VSINT clear
+        // (0x196A34 / 0x196A48) skip the chain worker's fence made a ~500 ms stall in the first mission's opening (3 of
+        // 3 runs, tick 9624, the ring full during a big upload); with the fence: 0 of 3, worst 53 ms (the level load).
+        // The fence keeps the game from running ahead of the chain worker. Don't add these back without that test.
         ps2_game_overrides::setWindowTitle(runtime, "TeKComps: The Punisher");
         // PC words for the controller lines of the game's text (TABLES.VPP, English; the full list with where each one
         // is: TeK's notes, "Punisher PC words - original to PC"), for TeK's default keys: Cross = E (works on the
@@ -1975,8 +2629,28 @@ namespace
         if ((g_tekLshift = runtime.lookupFunction(0x002332B0u)))
             runtime.replaceFunction(0x002332B0u, tek_lshift); // the interrogation freeze guard (tek_lshift)
         runtime.replaceFunction(0x0022EFC0u, tek_calloc); // the number code's memory (the interrogation freeze fix)
+        if ((g_tekCardCheck = runtime.lookupFunction(0x001DDBE0u)) && (g_tekCardMake = runtime.lookupFunction(0x001DD8D0u)) &&
+            (g_tekCardPick = runtime.lookupFunction(0x002E89A0u)))
+        {
+            runtime.replaceFunction(0x001DDBE0u, tek_cardCheck); // v1.0.11 item 24: the save folder's icon
+            runtime.replaceFunction(0x001DD8D0u, tek_cardMake);
+            runtime.replaceFunction(0x002E89A0u, tek_cardPick);
+        }
         if ((g_tekYesNoBox = runtime.lookupFunction(0x001D5A30u)))
             runtime.replaceFunction(0x001D5A30u, tek_yesNoBox); // save questions start on YES (tek_yesNoBox)
+        if (std::getenv("TEK_LOG_BLAST"))
+        {
+            if ((g_tekEventFire = runtime.lookupFunction(0x00257A60u)))
+                runtime.replaceFunction(0x00257A60u, tek_eventFire);
+            if ((g_tekExplode = runtime.lookupFunction(0x00164810u)))
+                runtime.replaceFunction(0x00164810u, tek_explode);
+            if ((g_tekBlastHit = runtime.lookupFunction(0x0014A280u)))
+                runtime.replaceFunction(0x0014A280u, tek_blastHit);
+            std::cerr << "[blast] test log on: events " << (g_tekEventFire != nullptr) << ", Explode " << (g_tekExplode != nullptr)
+                      << ", hits " << (g_tekBlastHit != nullptr) << std::endl;
+        }
+        if ((g_tekMessageBox = runtime.lookupFunction(0x00124A10u)))
+            runtime.replaceFunction(0x00124A10u, tek_messageBox); // the interrogation tip's stick picture (tek_messageBox)
         if ((g_tekDrawPicture = runtime.lookupFunction(0x0019B980u)))
             runtime.replaceFunction(0x0019B980u, tek_drawPicture); // the interrogation stick picture (tek_drawPicture)
         else
@@ -2085,7 +2759,8 @@ namespace
             if (g_tekAnimClockExact)
                 std::cout << "[tekcomps] animated textures on the exact clock (game clock " << clockHz << " Hz)" << std::endl;
         }
-        if (std::getenv("TEK_GAMECLOCK_LOG") || g_tekAnimClockExact)
+        // Always on since v1.0.11: the weapon table's PS2 rounding (tek_weaponRounding) is set from here. The other parts
+        // return at once without their switches.
         {
             g_tekFrameClock = runtime.lookupFunction(0x0018BF30u);
             if (g_tekFrameClock)
@@ -2102,6 +2777,7 @@ namespace
         if (const char *e = std::getenv("TEK_SIF_UNLOAD"); !(e && *e == '0'))
         {
             runtime.replaceFunction(0x001AA908u, tek_sifStopModule); // was bindAddressHandler(.., "SifStopModule")
+            runtime.replaceFunction(0x001AA1D8u, tek_sifFreeIopHeap); // v1.0.11 item 23
             runtime.replaceFunction(0x001AAB10u, tek_sceSifUnloadModule);
         }
         PS2Runtime::IoPaths paths = PS2Runtime::getIoPaths();

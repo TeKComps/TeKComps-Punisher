@@ -1097,7 +1097,6 @@ namespace ps2x::iop::detail
         {
             ModuleLoadResult result{true, -1, -1};
             const IopImageLoadResult loaded = IopModuleLoader::load(image, memory, moduleCursor);
-            moduleCursor = loaded.nextModuleCursor;
             if (!loaded)
             {
                 if (loaded.error == IopImageLoadError::InvalidElf)
@@ -1106,6 +1105,7 @@ namespace ps2x::iop::detail
                     log(LogLevel::Error, "[IOP] module arena exhausted");
                 return result;
             }
+            moduleCursor = std::max(moduleCursor, loaded.nextModuleCursor); // after the check: a refused image takes no space
             if (!loaded.relocationsComplete)
                 log(LogLevel::Warning, "[IOP] one or more IRX relocations were unsupported");
 
@@ -1324,6 +1324,15 @@ namespace ps2x::iop::detail
             imports.eraseRange(it->second.base, it->second.size);
             modules.erase(it);
             kernel.cleanupDeadThreads();
+            // TeKComps v1.0.11 (Dec 15, 2026): give the module's space back. Every movie loads the Bink sound module and
+            // stops it at the end; the space was never used again, so from the 4th movie in one run it was refused
+            // ("[IOP] module arena exhausted") and the movies had no sound. The next module goes after the highest one
+            // still loaded. The old code stays in memory on purpose: LIBSD still holds the module's "block done"
+            // callback until the next module sets its own (found by the PUNISHER FABLE session).
+            uint32_t end = kModuleLoadBase;
+            for (const auto &[id, loadedModule] : modules)
+                end = std::max(end, loadedModule.base + loadedModule.size);
+            moduleCursor = std::min(moduleCursor, end);
             if (result)
                 *result = stopResult;
             return true;

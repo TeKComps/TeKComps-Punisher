@@ -58,6 +58,7 @@ namespace ps2_host_settings
             "fps_counter = false      # true = frames per second in the top-left corner\n"
             "picture_filter = \"none\"  # \"none\", \"crt\" (TV lines), or color help: \"red_weak\", \"green_weak\", \"blue_weak\"\n"
             "                         # (with present = \"copy\")\n"
+            "blur_sides = true        # widescreen: title, menus, loading and movies get blurred sides; false = black\n"
             "splash = true            # the TeK logo while the game starts (tekcomps\\splash.png); any key skips it\n"
             "\n"
             "[performance]\n"
@@ -109,6 +110,12 @@ namespace ps2_host_settings
             "# up = \"1, WHEEL_UP\"      down = \"2, WHEEL_DOWN\"  left = \"3\"  right = \"4\"\n"
             "# move_forward = \"W\"  move_back = \"S\"  move_left = \"A\"  move_right = \"D\"\n"
             "# look_up = \"UP\"  look_down = \"DOWN\"  look_left = \"LEFT\"  look_right = \"RIGHT\"\n"
+            "\n"
+            "[controller]\n"
+            "# Which controller button is each PS2 button (F1 > Controls). A missing line keeps the default shown.\n"
+            "# Names: A B X Y LB RB LT RT LS RS (stick presses) DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT. Start and Select are fixed.\n"
+            "# cross = \"A\"  circle = \"B\"  square = \"X\"  triangle = \"Y\"  l1 = \"LB\"  r1 = \"RB\"  l2 = \"LT\"  r2 = \"RT\"\n"
+            "# l3 = \"LS\"  r3 = \"RS\"  up = \"DPAD_UP\"  down = \"DPAD_DOWN\"  left = \"DPAD_LEFT\"  right = \"DPAD_RIGHT\"\n"
             "\n"
             "[gameplay]\n"
             "pause_in_background = false # true = the game holds still while another window is in front\n"
@@ -454,6 +461,10 @@ namespace ps2_host_settings
                 if (!splash)
                     fillSwitch("TEK_SPLASH", "0");
                 // the picture filter (copy mode; ps2_runtime.cpp): none, crt, or color help for red / green / blue-weak sight
+                bool blurSides = true; // v1.0.11 item 18 (tek_blur_sides.h)
+                reader.boolean("display.blur_sides", blurSides);
+                if (!blurSides)
+                    fillSwitch("TEK_BLUR_SIDES", "0");
                 if (const int filter = reader.choice("display.picture_filter", {"none", "crt", "red_weak", "green_weak", "blue_weak"}); filter > 0)
                     fillSwitch("TEK_PICTURE_FILTER", std::to_string(filter));
                 int hudScale = 100, hudOpacity = 100; // the HUD's corner parts (gs_frontend.cpp)
@@ -626,6 +637,19 @@ namespace ps2_host_settings
                 if (reader.take(std::string("keys.") + action, text))
                 {
                     std::string env = std::string("TEK_BIND_") + action;
+                    for (auto &c : env)
+                        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    fillSwitch(env.c_str(), text);
+                }
+            }
+            // v1.0.11 item 20: [controller] cross = "A" etc. -> TEK_BIND_PAD_CROSS (ps2_pad.cpp, tek_pad_map)
+            for (const char *button : {"up", "down", "left", "right", "cross", "square", "triangle", "circle", "l1", "l2",
+                                       "l3", "r1", "r2", "r3"})
+            {
+                std::string text;
+                if (reader.take(std::string("controller.") + button, text))
+                {
+                    std::string env = std::string("TEK_BIND_PAD_") + button;
                     for (auto &c : env)
                         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
                     fillSwitch(env.c_str(), text);

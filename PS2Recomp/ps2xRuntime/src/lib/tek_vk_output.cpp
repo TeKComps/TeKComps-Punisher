@@ -17,6 +17,7 @@
 #include "runtime/tek_live_settings.h"
 #include "runtime/ps2_pad_rumble.h"
 #include "runtime/tek_pc_check.h"
+#include "runtime/ps2_host_settings.h"
 
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
@@ -116,7 +117,7 @@ namespace tek_vkout
     X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateImage) X(vkDestroyImage) X(vkCreateImageView)                  \
     X(vkDestroyImageView) X(vkGetImageMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory)      \
     X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkMapMemory)          \
-    X(vkUnmapMemory) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage)     \
+    X(vkUnmapMemory) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdBlitImage)     \
     X(vkCmdClearColorImage) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdDispatch)      \
     X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline)                   \
     X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateDescriptorSetLayout) X(vkDestroyDescriptorSetLayout) \
@@ -190,6 +191,15 @@ namespace tek_vkout
             std::string fsrWhy, fgWhy, alWhy, hdrWhy; // why each part is off (empty = on)
             std::string fsrVersion, fgVersion;
             bool fgPending = false; // frame generation starts on the first shown picture (the window has its final size then)
+            // v1.0.11 item 15: AMD's shader building (17-20 s for frame generation, 3.6 s for FSR's first dispatch on the
+            // first start of a new exe) runs on its own thread, so the window keeps answering. 0 not started, 1 running,
+            // 2 done, 3 taken over. While it runs the window thread makes no AMD call at all.
+            std::atomic<int> warm{0};
+            std::thread warmThread;
+            ffxContext warmFg = nullptr; // made by the worker, handed to frame generation
+            uint32_t warmW = 0, warmH = 0, warmPicW = 0, warmPicH = 0;
+            bool warmFgWanted = false;
+            std::string warmWhy;
             bool active = false;
 
             HMODULE vulkanDll = nullptr;
@@ -216,6 +226,11 @@ namespace tek_vkout
             std::vector<VkSemaphore> renderDone; // one per swapchain image
             uint32_t swapW = 0, swapH = 0;
             bool needResize = false;
+            // v1.0.11: the window covers the shape's area; the picture is this part of it (0-1 of the swapchain)
+            float area[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            bool areaSet = false, sides = false;
+            float pic[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+            uint32_t picX = 0, picY = 0, picW = 0, picH = 0;
 
             VkCommandPool pool = VK_NULL_HANDLE;
             VkCommandBuffer cmd[kFrames] = {};
@@ -225,6 +240,7 @@ namespace tek_vkout
             int frameIndex = 0;
 
             Image src, motion, depth, upscaled, out;
+            Image small[4]; // v1.0.11: the picture at 640, 320, 160 and 80 wide, for the blurred sides
             Buffer shot;
             VkSampler linear = VK_NULL_HANDLE, nearest = VK_NULL_HANDLE;
             VkDescriptorSetLayout outLayout = VK_NULL_HANDLE, mvLayout = VK_NULL_HANDLE;
@@ -410,7 +426,9 @@ namespace tek_vkout
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
 layout(binding = 1, OUTFORMAT) uniform writeonly image2D dst;
-layout(push_constant) uniform P { vec2 dstSize; int mode; int hdr; float paperWhite; int bgr; float lines; float pad; } pc;
+layout(binding = 2) uniform sampler2D small;
+layout(push_constant) uniform P { vec2 dstSize; int mode; int hdr; float paperWhite; int bgr; float lines; float pad;
+                                  vec2 picOff; vec2 picSize; int sides; float pad2; } pc;
 vec3 daltonize(vec3 c, int m)
 {
     float L = 17.8824 * c.r + 43.5161 * c.g + 4.11935 * c.b;
@@ -437,8 +455,39 @@ void main()
 {
     ivec2 xy = ivec2(gl_GlobalInvocationID.xy);
     if (xy.x >= int(pc.dstSize.x) || xy.y >= int(pc.dstSize.y)) return;
-    vec2 uv = (vec2(xy) + 0.5) / pc.dstSize;
-    vec3 c = texture(src, uv).rgb;
+    vec2 at = vec2(xy) + 0.5 - pc.picOff;
+    vec3 c;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, pc.picSize)))
+    {
+        // beside the picture: black, or the picture blurred and darkened, as wide as the area (top and bottom cut off)
+        c = vec3(0.0);
+        if (pc.sides != 0)
+        {
+            float coverH = pc.picSize.y * pc.dstSize.x / pc.picSize.x;
+            vec2 cuv = vec2((float(xy.x) + 0.5) / pc.dstSize.x, 0.5 + (float(xy.y) + 0.5 - pc.dstSize.y * 0.5) / coverH);
+            vec3 sum = vec3(0.0);
+            float wsum = 0.0;
+            vec2 texel = 1.0 / vec2(textureSize(small, 0));
+            for (int j = -3; j <= 3; ++j)
+                for (int i = -3; i <= 3; ++i)
+                {
+                    float w = exp(-0.18 * float(i * i + j * j));
+                    sum += w * texture(small, clamp(cuv + vec2(float(i), float(j)) * texel * 1.5, 0.0, 1.0)).rgb;
+                    wsum += w;
+                }
+            c = sum / wsum * 0.45;
+        }
+        if (pc.hdr != 0)
+        {
+            vec3 l = toLinear(c);
+            vec3 w = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956) * l;
+            c = pq(w * pc.paperWhite);
+        }
+        imageStore(dst, xy, vec4(pc.bgr != 0 ? c.bgr : c, 1.0));
+        return;
+    }
+    vec2 uv = at / pc.picSize;
+    c = texture(src, uv).rgb;
     if (pc.mode == 1)
     {
         float line = fract(uv.y * pc.lines);
@@ -556,11 +605,12 @@ void main()
                 return why = "shader compile failed: " + err, false;
 
             // layouts
-            VkDescriptorSetLayoutBinding ob[2] = {};
+            VkDescriptorSetLayoutBinding ob[3] = {};
             ob[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
             ob[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            ob[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
             VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-            li.bindingCount = 2;
+            li.bindingCount = 3;
             li.pBindings = ob;
             vkCreateDescriptorSetLayout_(s.device, &li, nullptr, &s.outLayout);
             VkDescriptorSetLayoutBinding mb = {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -582,7 +632,7 @@ void main()
             if (!s.outPipeSdr || !s.outPipeHdr || !s.mvPipe)
                 return why = "compute pipelines failed", false;
 
-            VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8}};
+            VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8}};
             VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             dp.maxSets = 8;
             dp.poolSizeCount = 2;
@@ -1067,6 +1117,7 @@ void main()
         }
 
         bool makeFgContext(std::string &why);
+        bool makeFgContextFor(ffxContext &out, uint32_t w, uint32_t h, VkFormat format, std::string &why);
         void dropFgContext()
         {
             State &s = S();
@@ -1131,7 +1182,7 @@ void main()
         }
 
         // the frame generation context (not the swapchain): its display size is fixed, so it is made again on a resize
-        bool makeFgContext(std::string &why)
+        bool makeFgContextFor(ffxContext &out, uint32_t w, uint32_t h, VkFormat format, std::string &why)
         {
             State &s = S();
             ffxCreateBackendVKDesc backend{};
@@ -1141,14 +1192,36 @@ void main()
             fg.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
             fg.header.pNext = &backend.header;
             fg.flags = 0;
-            fg.displaySize = {s.swapW, s.swapH};
-            fg.maxRenderSize = {std::max(s.swapW, 5120u), std::max(s.swapH, 3584u)};
-            fg.backBufferFormat = ffxApiGetSurfaceFormatVK(s.swapFormat);
-            const ffxReturnCode_t r = s.ffx.create(&s.frameGen, &fg.header, nullptr);
+            fg.displaySize = {w, h};
+            fg.maxRenderSize = {std::max(w, 5120u), std::max(h, 3584u)};
+            fg.backBufferFormat = ffxApiGetSurfaceFormatVK(format);
+            const ffxReturnCode_t r = s.ffx.create(&out, &fg.header, nullptr);
             if (r != FFX_API_RETURN_OK)
             {
-                s.frameGen = nullptr;
+                out = nullptr;
                 return why = "frame generation context failed (" + std::to_string(r) + ")", false;
+            }
+            return true;
+        }
+
+        bool makeFgContext(std::string &why)
+        {
+            State &s = S();
+            if (s.warmFg && s.warmW == s.swapW && s.warmH == s.swapH)
+            {
+                s.frameGen = s.warmFg; // made in the background at this size
+                s.warmFg = nullptr;
+                std::fprintf(stderr, "[vkout] frame generation context: the one made in the background\n");
+            }
+            else
+            {
+                if (s.warmFg) // the window changed size meanwhile: the shaders are built, so this one is quick
+                {
+                    s.ffx.destroy(&s.warmFg, nullptr);
+                    s.warmFg = nullptr;
+                }
+                if (!makeFgContextFor(s.frameGen, s.swapW, s.swapH, s.swapFormat, why))
+                    return false;
             }
             // test: TEK_FFX_DEBUG=1 sends AMD's runtime messages (errors, warnings) to the log
             if (const char *dbg = std::getenv("TEK_FFX_DEBUG"); dbg && dbg[0] == '1')
@@ -1162,6 +1235,94 @@ void main()
                 std::fprintf(stderr, "[vkout] AMD debug messages on (frame generation %d, swapchain %d)\n", dr, dr2);
             }
             return true;
+        }
+
+        // FSR builds most of its shaders at the first dispatch, not at create: one is recorded into a command buffer that
+        // is never submitted. Its own context, pool and pictures: nothing shared with the window's thread but the device.
+        void warmUpscaler()
+        {
+            State &s = S();
+            const uint32_t rw = 640, rh = 448, ow = std::max(s.warmPicW, rw), oh = std::max(s.warmPicH, rh);
+            ffxCreateBackendVKDesc backend{};
+            backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
+            backend.deviceContext = deviceContext();
+            ffxCreateContextDescUpscale desc{};
+            desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+            desc.header.pNext = &backend.header;
+            desc.maxRenderSize = {rw, rh};
+            desc.maxUpscaleSize = {ow, oh};
+            desc.fpMessage = ffxMessage;
+            ffxContext up = nullptr;
+            if (s.ffx.create(&up, &desc.header, nullptr) != FFX_API_RETURN_OK)
+                return; // the real start says why
+            Image color, depth, motion, out;
+            VkCommandPool pool = VK_NULL_HANDLE;
+            VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+            cp.queueFamilyIndex = s.gfxFamily;
+            const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (makeImage(color, rw, rh, VK_FORMAT_R8G8B8A8_UNORM, use) && makeImage(depth, rw, rh, VK_FORMAT_R32_SFLOAT, use) &&
+                makeImage(motion, rw, rh, VK_FORMAT_R16G16_SFLOAT, use) && makeImage(out, ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, use) &&
+                vkCreateCommandPool_(s.device, &cp, nullptr, &pool) == VK_SUCCESS)
+            {
+                VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+                ai.commandPool = pool;
+                ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+                ai.commandBufferCount = 1;
+                VkCommandBuffer cb = VK_NULL_HANDLE;
+                if (vkAllocateCommandBuffers_(s.device, &ai, &cb) == VK_SUCCESS)
+                {
+                    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+                    vkBeginCommandBuffer_(cb, &bi);
+                    ffxDispatchDescUpscale d{};
+                    d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+                    d.commandList = cb;
+                    d.color = ffxRes(color, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+                    d.depth = ffxRes(depth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+                    d.motionVectors = ffxRes(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+                    d.output = ffxRes(out, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+                    d.motionVectorScale = {static_cast<float>(rw), static_cast<float>(rh)};
+                    d.renderSize = {rw, rh};
+                    d.upscaleSize = {ow, oh};
+                    d.enableSharpening = s.opt.sharpness > 0.0f; // FSR picks its shaders by this and the flags
+                    d.sharpness = s.opt.sharpness;
+                    d.frameTimeDelta = 16.7f;
+                    d.preExposure = 1.0f;
+                    d.reset = true;
+                    d.cameraNear = 0.1f;
+                    d.cameraFar = 1000.0f;
+                    d.cameraFovAngleVertical = 1.0f;
+                    d.viewSpaceToMetersFactor = 1.0f;
+                    d.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+                    s.ffx.dispatch(&up, &d.header);
+                    vkEndCommandBuffer_(cb); // never submitted
+                }
+            }
+            if (pool)
+                vkDestroyCommandPool_(s.device, pool, nullptr);
+            s.ffx.destroy(&up, nullptr);
+            freeImage(color);
+            freeImage(depth);
+            freeImage(motion);
+            freeImage(out);
+        }
+
+        void warmMain()
+        {
+            State &s = S();
+#if defined(_WIN32)
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+            if (s.opt.fsr4)
+            {
+                TekSlowStep t("FSR shaders (in the background)", true);
+                warmUpscaler();
+            }
+            if (s.warmFgWanted)
+            {
+                TekSlowStep t("frame generation shaders (in the background)", true);
+                makeFgContextFor(s.warmFg, s.warmW, s.warmH, s.swapFormat, s.warmWhy);
+            }
+            s.warm.store(2, std::memory_order_release);
         }
 
         ffxReturnCode_t fgDispatchCallback(ffxDispatchDescFrameGeneration *params, void *user)
@@ -1496,8 +1657,9 @@ void main()
             }
             x.hdr = envOn("TEK_HDR");
             x.paperWhite = std::clamp(static_cast<int>(envNum("TEK_HDR_PAPER_WHITE", 200)), 80, 400);
-            const char *vs = std::getenv("VENDETTA_VSYNC");
-            x.vsync = !(vs && vs[0] == '0');
+            // v1.0.11 item 21: the setting itself (settings.toml's vsync; VENDETTA_VSYNC still wins there). Before, only
+            // VENDETTA_VSYNC was read here, so "VSync off" in F1 never reached the Vulkan output.
+            x.vsync = ps2_host_settings::get().vsync;
             return x;
         }();
         return o;
@@ -1624,6 +1786,8 @@ void main()
     bool active() { return S().active; }
     const std::string &whyNot() { return S().whyNot; }
 
+    bool preparing() { return S().warm.load(std::memory_order_relaxed) == 1; }
+
     std::string statusLine()
     {
         State &s = S();
@@ -1631,6 +1795,8 @@ void main()
             return s.whyNot.empty() ? std::string("normal picture output (FSR 4 and frame generation need Picture output: Vulkan)")
                                     : "normal picture output (the Vulkan output could not start: " + s.whyNot + ")";
         std::string line = "Vulkan output on " + s.gpuName;
+        if (s.warm.load(std::memory_order_relaxed) == 1)
+            line += " (AMD FSR being prepared: first start of this version only)";
         if (s.opt.fsr4)
             line += s.fsrWhy.empty() ? ", FSR upscaling " + s.fsrVersion + " (quality mode " + std::to_string(s.opt.quality) + ")"
                                      : ", FSR upscaling OFF: " + s.fsrWhy;
@@ -1813,7 +1979,11 @@ void main()
             freeImage(s.motion);
             freeImage(s.depth);
             makeImage(s.src, width, height, VK_FORMAT_R8G8B8A8_UNORM,
-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+            for (int i = 0; i < 4; ++i)
+                if (!s.small[i].image)
+                    makeImage(s.small[i], 640u >> i, 448u >> i, VK_FORMAT_R8G8B8A8_UNORM,
+                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
             makeImage(s.motion, width, height, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
             makeImage(s.depth, width, height, VK_FORMAT_R32_SFLOAT,
                       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -1868,18 +2038,52 @@ void main()
 
     int shownPerSecond() { return S().shownPerSecond.load(); }
 
+    void setVsync(bool on)
+    {
+        State &s = S();
+        if (!s.active || s.opt.vsync == on)
+            return;
+        s.opt.vsync = on;
+        s.needResize = true; // the swapchain is made again with the present mode chosen anew
+        std::fprintf(stderr, "[vkout] vsync %s (live)\n", on ? "on" : "off");
+    }
+
+    void setArea(float x, float y, float w, float h, bool blurSides)
+    {
+        State &s = S();
+        s.area[0] = x;
+        s.area[1] = y;
+        s.area[2] = w;
+        s.area[3] = h;
+        s.areaSet = w > 0.0f && h > 0.0f;
+        s.sides = blurSides;
+    }
+
     void present(float x, float y, float w, float h, float screenW, float screenH, bool show, bool fresh)
     {
         State &s = S();
         if (!s.active)
             return;
-        // place the child over the picture (scaled from raylib's screen to the client area)
+        // place the child over the shape's area (v1.0.11; before: over the picture) and the picture inside it (scaled
+        // from raylib's screen to the client area)
         RECT client{};
         GetClientRect(s.parent, &client);
         const double sx = screenW > 0.0f ? static_cast<double>(client.right) / screenW : 1.0;
         const double sy = screenH > 0.0f ? static_cast<double>(client.bottom) / screenH : 1.0;
-        RECT r{static_cast<LONG>(std::lround(x * sx)), static_cast<LONG>(std::lround(y * sy)), static_cast<LONG>(std::lround((x + w) * sx)),
-               static_cast<LONG>(std::lround((y + h) * sy))};
+        float ax = x, ay = y, aw = w, ah = h;
+        if (s.areaSet && s.area[2] >= w && s.area[3] >= h)
+        {
+            ax = s.area[0];
+            ay = s.area[1];
+            aw = s.area[2];
+            ah = s.area[3];
+        }
+        s.pic[0] = aw > 0.0f ? (x - ax) / aw : 0.0f;
+        s.pic[1] = ah > 0.0f ? (y - ay) / ah : 0.0f;
+        s.pic[2] = aw > 0.0f ? w / aw : 1.0f;
+        s.pic[3] = ah > 0.0f ? h / ah : 1.0f;
+        RECT r{static_cast<LONG>(std::lround(ax * sx)), static_cast<LONG>(std::lround(ay * sy)), static_cast<LONG>(std::lround((ax + aw) * sx)),
+               static_cast<LONG>(std::lround((ay + ah) * sy))};
         r.right = std::max(r.right, r.left + 1);
         r.bottom = std::max(r.bottom, r.top + 1);
         if (std::memcmp(&r, &s.placed, sizeof(r)) != 0)
@@ -1946,7 +2150,28 @@ void main()
             s.haveUpscaled = false;
             s.cut = true;
         }
-        if (s.fgPending)
+        // v1.0.11 item 15: AMD's shaders are built on a worker first (TEK_FFX_WARM=0: on this thread, as before)
+        static const bool warmOn = !(std::getenv("TEK_FFX_WARM") && std::getenv("TEK_FFX_WARM")[0] == '0');
+        if (warmOn && s.warm.load() == 0 && (s.fgPending || (s.opt.fsr4 && s.ffx.dll && s.fsrWhy.empty())))
+        {
+            s.warmW = s.swapW; // the first shown picture: the window has its real size now
+            s.warmH = s.swapH;
+            s.warmPicW = s.picW ? s.picW : s.swapW;
+            s.warmPicH = s.picH ? s.picH : s.swapH;
+            s.warmFgWanted = s.fgPending;
+            s.warm.store(1);
+            std::fprintf(stderr, "[vkout] AMD FSR is prepared in the background (plain pictures meanwhile)\n");
+            s.warmThread = std::thread(warmMain);
+        }
+        const bool warming = s.warm.load(std::memory_order_acquire) == 1;
+        if (s.warm.load(std::memory_order_acquire) == 2)
+        {
+            s.warmThread.join();
+            s.warm.store(3);
+            s.cut = true;
+            std::fprintf(stderr, "[vkout] AMD FSR prepared: switching it on\n");
+        }
+        if (s.fgPending && !warming)
         {
             s.fgPending = false;
             vkDeviceWaitIdle_(s.device);
@@ -2035,9 +2260,25 @@ void main()
             if (cosAngle < std::cos(0.35f)) // turned more than 20 degrees between two pictures: a new view
                 reset = true;
         }
+        // v1.0.11: the picture's place in the swapchain (the window covers the shape's area)
+        {
+            const auto px = [](float f, uint32_t size) { return static_cast<uint32_t>(std::clamp<long>(std::lround(f * size), 0, static_cast<long>(size))); };
+            s.picX = px(s.pic[0], s.swapW);
+            s.picY = px(s.pic[1], s.swapH);
+            s.picW = std::max<uint32_t>(1u, std::min(px(s.pic[2], s.swapW), s.swapW - s.picX));
+            s.picH = std::max<uint32_t>(1u, std::min(px(s.pic[3], s.swapH), s.swapH - s.picY));
+            static uint32_t logged[4] = {};
+            const uint32_t now4[4] = {s.picX, s.picY, s.picW, s.picH};
+            if (std::memcmp(logged, now4, sizeof(now4)) != 0)
+            {
+                std::memcpy(logged, now4, sizeof(now4));
+                std::fprintf(stderr, "[vkout] picture %ux%u at %u,%u in the %ux%u swapchain%s\n", s.picW, s.picH, s.picX, s.picY, s.swapW,
+                             s.swapH, s.sides ? " (blurred sides)" : "");
+            }
+        }
         const bool useFfx = s.upscaler || s.frameGen;
         // FSR only upscales: a picture bigger than the window (a small window) is scaled down plainly instead
-        const bool fits = s.srcW <= s.swapW && s.srcH <= s.swapH;
+        const bool fits = s.srcW <= s.picW && s.srcH <= s.picH;
         if (s.opt.fsr4 && !fits && newPicture)
         {
             static uint32_t loggedW = 0, loggedH = 0;
@@ -2045,11 +2286,11 @@ void main()
             {
                 loggedW = s.swapW;
                 loggedH = s.swapH;
-                std::fprintf(stderr, "[vkout] FSR paused: the picture %ux%u is bigger than the window %ux%u (scaled down plainly)\n", s.srcW,
-                             s.srcH, s.swapW, s.swapH);
+                std::fprintf(stderr, "[vkout] FSR paused: the picture %ux%u is bigger than its place %ux%u (scaled down plainly)\n", s.srcW,
+                             s.srcH, s.picW, s.picH);
             }
         }
-        const bool wantUpscale = s.opt.fsr4 && s.ffx.dll && s.fsrWhy.empty() && fits;
+        const bool wantUpscale = !warming && s.opt.fsr4 && s.ffx.dll && s.fsrWhy.empty() && fits;
         if (wantUpscale && !s.upscaler && newPicture)
         {
             std::string why;
@@ -2057,7 +2298,7 @@ void main()
             bool upMade = false;
             {
                 TekSlowStep t("FSR upscaling start", upscalerStarts++ < 3);
-                upMade = makeUpscaler(s.srcW, s.srcH, s.swapW, s.swapH, why);
+                upMade = makeUpscaler(s.srcW, s.srcH, s.picW, s.picH, why);
             }
             if (!upMade)
             {
@@ -2113,17 +2354,17 @@ void main()
         const Image *shown = &s.src;
         if (s.upscaler && fits)
         {
-            if (!s.upscaled.image || s.upscaled.info.extent.width != s.swapW || s.upscaled.info.extent.height != s.swapH)
+            if (!s.upscaled.image || s.upscaled.info.extent.width != s.picW || s.upscaled.info.extent.height != s.picH)
             {
                 freeImage(s.upscaled);
-                makeImage(s.upscaled, s.swapW, s.swapH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+                makeImage(s.upscaled, s.picW, s.picH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
                 reset = true;
             }
             if (newPicture)
             {
                 std::string why;
                 TekSlowStep t("FSR upscaling for a new picture size", false);
-                makeUpscaler(s.srcW, s.srcH, s.swapW, s.swapH, why);
+                makeUpscaler(s.srcW, s.srcH, s.picW, s.picH, why);
                 toLayout(cb, s.upscaled, VK_IMAGE_LAYOUT_GENERAL);
                 ffxDispatchDescUpscale d{};
                 d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -2135,7 +2376,7 @@ void main()
                 d.jitterOffset = {0.0f, 0.0f};
                 d.motionVectorScale = {static_cast<float>(s.srcW), static_cast<float>(s.srcH)};
                 d.renderSize = {s.srcW, s.srcH};
-                d.upscaleSize = {s.swapW, s.swapH};
+                d.upscaleSize = {s.picW, s.picH};
                 d.enableSharpening = s.opt.sharpness > 0.0f;
                 d.sharpness = s.opt.sharpness;
                 d.frameTimeDelta = static_cast<float>(s.frameMs);
@@ -2156,7 +2397,7 @@ void main()
                 if (logged < 2 || ur != FFX_API_RETURN_OK)
                 {
                     if (logged < 20)
-                        std::fprintf(stderr, "[vkout] FSR upscale %ux%u -> %ux%u: result %d%s\n", s.srcW, s.srcH, s.swapW, s.swapH, ur,
+                        std::fprintf(stderr, "[vkout] FSR upscale %ux%u -> %ux%u: result %d%s\n", s.srcW, s.srcH, s.picW, s.picH, ur,
                                      reset ? " (reset)" : "");
                     ++logged;
                 }
@@ -2170,13 +2411,39 @@ void main()
         }
 
         // output pass: -> s.out (swapchain size), filters, HDR
+        // v1.0.11: the blurred sides' small picture: the new picture halved four times (each a 2x2 average)
+        if (s.sides && newPicture && s.small[3].image)
+        {
+            Image *from = &s.src;
+            for (int i = 0; i < 4; ++i)
+            {
+                toLayout(cb, *from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                toLayout(cb, s.small[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkImageBlit b{};
+                b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                b.srcOffsets[1] = {static_cast<int32_t>(from->info.extent.width), static_cast<int32_t>(from->info.extent.height), 1};
+                b.dstOffsets[1] = {static_cast<int32_t>(s.small[i].info.extent.width), static_cast<int32_t>(s.small[i].info.extent.height), 1};
+                vkCmdBlitImage_(cb, from->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.small[i].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
+                                VK_FILTER_LINEAR);
+                from = &s.small[i];
+            }
+            toLayout(cb, s.src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        if (s.small[3].image)
+            toLayout(cb, s.small[3], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         toLayout(cb, s.out, VK_IMAGE_LAYOUT_GENERAL);
         {
             const bool nearestScale = std::getenv("VENDETTA_FILTER") && std::string(std::getenv("VENDETTA_FILTER")) == "nearest";
-            VkDescriptorImageInfo ii[2] = {{nearestScale && shown == &s.src ? s.nearest : s.linear, shown->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                           {VK_NULL_HANDLE, s.out.view, VK_IMAGE_LAYOUT_GENERAL}};
-            VkWriteDescriptorSet wr[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-            wr[0].dstSet = wr[1].dstSet = s.outSet[fi];
+            VkDescriptorImageInfo ii[3] = {{nearestScale && shown == &s.src ? s.nearest : s.linear, shown->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                           {VK_NULL_HANDLE, s.out.view, VK_IMAGE_LAYOUT_GENERAL},
+                                           {s.linear, s.small[3].image ? s.small[3].view : shown->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+            VkWriteDescriptorSet wr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+            wr[0].dstSet = wr[1].dstSet = wr[2].dstSet = s.outSet[fi];
+            wr[2].dstBinding = 2;
+            wr[2].descriptorCount = 1;
+            wr[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr[2].pImageInfo = &ii[2];
             wr[0].dstBinding = 0;
             wr[0].descriptorCount = 1;
             wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -2185,7 +2452,7 @@ void main()
             wr[1].descriptorCount = 1;
             wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             wr[1].pImageInfo = &ii[1];
-            vkUpdateDescriptorSets_(s.device, 2, wr, 0, nullptr);
+            vkUpdateDescriptorSets_(s.device, 3, wr, 0, nullptr);
             struct
             {
                 float dstSize[2];
@@ -2193,7 +2460,15 @@ void main()
                 float paperWhite;
                 int bgr;
                 float lines, pad;
+                float picOff[2], picSize[2];
+                int sides;
+                float pad2;
             } pco{};
+            pco.picOff[0] = static_cast<float>(s.picX);
+            pco.picOff[1] = static_cast<float>(s.picY);
+            pco.picSize[0] = static_cast<float>(s.picW);
+            pco.picSize[1] = static_cast<float>(s.picH);
+            pco.sides = s.sides ? 1 : 0;
             pco.dstSize[0] = static_cast<float>(s.swapW);
             pco.dstSize[1] = static_cast<float>(s.swapH);
             pco.mode = tek_live::values().pictureFilter.load(std::memory_order_relaxed);
@@ -2355,6 +2630,22 @@ void main()
         if (!s.active)
             return;
         s.active = false;
+        if (s.warm.load() == 1)
+        {
+            // quit during the first start: the driver can't be interrupted, and the process ends in a moment anyway
+            std::fprintf(stderr, "[vkout] closing while AMD's shaders are still being built: left to Windows\n");
+            s.warmThread.detach();
+            if (s.child)
+                ShowWindow(s.child, SW_HIDE);
+            return;
+        }
+        if (s.warmThread.joinable())
+            s.warmThread.join();
+        if (s.warmFg)
+        {
+            s.ffx.destroy(&s.warmFg, nullptr);
+            s.warmFg = nullptr;
+        }
         vkDeviceWaitIdle_(s.device);
         if (s.frameGen)
         {

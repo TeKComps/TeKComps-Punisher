@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "runtime/ps2_host_profile.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/tek_live_settings.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -43,21 +44,20 @@ namespace
     // TeKComps: TEK_VBLANK_HZ (test switch, 30..240, default 60) runs the vblank clock at another rate. The Punisher
     // times each frame by its own clock (EE timer 0) and allows 1/120 .. 1/15 s per frame, so a faster vblank lets it
     // draw more frames a second without running fast. Other games may count vblanks: keep it at 60 for them.
+    // v1.0.11 item 21: live (F1 > Performance > Game clock); tek_live reads TEK_VBLANK_HZ at start
     uint64_t vblankPeriodMicroseconds()
     {
-        static const uint64_t us = []
+        const int hz = tek_live::values().clockHz.load(std::memory_order_relaxed);
+        static int s_logged = 60;
+        if (hz != s_logged)
         {
-            const char *v = std::getenv("TEK_VBLANK_HZ");
-            const int hz = v ? std::atoi(v) : 60;
-            if (hz < 30 || hz > 240 || hz == 60)
-                return uint64_t{16667};
-            std::fprintf(stderr, "[tekcomps] vblank clock at %d Hz (TEK_VBLANK_HZ)\n", hz);
-            return static_cast<uint64_t>(1000000 / hz);
-        }();
-        return us;
+            s_logged = hz;
+            std::fprintf(stderr, "[tekcomps] vblank clock at %d Hz\n", hz);
+        }
+        return (hz == 60 || hz < 30 || hz > 240) ? uint64_t{16667} : static_cast<uint64_t>(1000000 / hz);
     }
     // read at first use (after settings.toml filled the switch in), not before main()
-    std::chrono::microseconds vblankPeriod() { return std::chrono::microseconds(vblankPeriodMicroseconds()); }
+    std::chrono::microseconds vblankPeriod(uint64_t us) { return std::chrono::microseconds(us); }
     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
     // how far the VBlank schedule may fall behind real time before it restarts from now (see processDueDeadlines)
     constexpr auto kVBlankResync = std::chrono::milliseconds(100);
@@ -100,7 +100,7 @@ namespace
         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
     }
 
-    uint64_t vblankPeriodCycles() { return microsecondsToEeCycles(vblankPeriodMicroseconds()); }
+    uint64_t vblankPeriodCycles(uint64_t us) { return microsecondsToEeCycles(us); }
 
     // VENDETTA_HOSTPROF: when the scheduler is about to sleep 30 ms or more, print why — every pending deadline with how
     // far away it is in EE time and in real time ("[sleep]"); a sleep that long holds a vblank up (a hitch on screen)
@@ -262,8 +262,9 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     main.status = EeThreadStatus::Ready;
     m_threads.emplace(main.id, std::move(main));
     m_readyQueues[0].push_back(kMainThreadId);
-    scheduleEvent(m_eeCycle + vblankPeriodCycles(),
-                  std::chrono::steady_clock::now() + vblankPeriod(),
+    const uint64_t periodUs = vblankPeriodMicroseconds(); // once: the cycle and the host deadline agree
+    scheduleEvent(m_eeCycle + vblankPeriodCycles(periodUs),
+                  std::chrono::steady_clock::now() + vblankPeriod(periodUs),
                   EeEvent{EeEventType::VBlankStart, 0, 0});
     publishSnapshot();
 }
@@ -2476,8 +2477,9 @@ void EeScheduler::processDueDeadlines()
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                               hostDeadline + kVBlankDuration,
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-                scheduleEvent(scheduled.deadlineCycle + vblankPeriodCycles(),
-                              hostDeadline + vblankPeriod(),
+                const uint64_t periodUs = vblankPeriodMicroseconds(); // once: the cycle and the host deadline agree
+                scheduleEvent(scheduled.deadlineCycle + vblankPeriodCycles(periodUs),
+                              hostDeadline + vblankPeriod(periodUs),
                               EeEvent{EeEventType::VBlankStart, 0, 0});
             }
             processEvent(scheduled.event);

@@ -1,6 +1,7 @@
 // TeKComps: local achievements (see include/runtime/tek_achievements.h).
 #include "runtime/tek_achievements.h"
 #include "runtime/tek_brand.h"
+#include "runtime/tek_live_settings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -316,24 +317,30 @@ namespace tek_achievements
     void mixChime(int16_t *stereo, size_t frames, int rate)
     {
         // 0 off, 1 the chime, 2 the game's sound
-        static const Wav wav = []
+        // v1.0.11 item 21: live (F1 > Audio): the wav is always loaded here (first call, before any unlock), the
+        // choice read each time
+        static const Wav loaded = []
         {
-            const char *e = std::getenv("TEK_ACHIEVEMENT_SOUND");
-            if (e && (*e == '0' || std::strcmp(e, "off") == 0 || std::strcmp(e, "chime") == 0))
-                return Wav{};
             Wav w = loadWav(std::filesystem::path("tekcomps") / "sounds" / "achievement.wav");
             std::fprintf(stderr, "[achievements] unlock sound: %s\n",
                          w.mono.empty() ? "the chime (no tekcomps\\sounds\\achievement.wav)" : "the game's own (tekcomps\\sounds\\achievement.wav)");
             return w;
         }();
-        static const bool enabled = []
-        {
-            const char *e = std::getenv("TEK_ACHIEVEMENT_SOUND");
-            return !(e && (*e == '0' || std::strcmp(e, "off") == 0));
-        }();
+        static const Wav none;
+        const int choice = tek_live::values().achievementSound.load(std::memory_order_relaxed);
+        const Wav &wav = choice == 0 ? loaded : none; // empty = the chime
         static size_t position = SIZE_MAX; // frames into the chime, SIZE_MAX = not playing
-        if (!enabled || !stereo || rate <= 0)
+        static int s_lastChoice = choice;
+        if (choice != s_lastChoice)
+        {
+            s_lastChoice = choice;
+            position = SIZE_MAX; // the two sounds have different lengths
+        }
+        if (choice == 2 || !stereo || rate <= 0)
+        {
+            s_chimeWanted.store(false, std::memory_order_relaxed);
             return;
+        }
         if (s_chimeWanted.exchange(false, std::memory_order_relaxed))
         {
             position = 0;

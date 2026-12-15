@@ -1,6 +1,12 @@
 // The PC's keyboard and controllers for the pads: raylib's window, or a GLFW window read the way raylib reads it
 // (see ps2_host_input.h).
 
+#include "runtime/tek_pad_map.h"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
 #include "ps2_host_input.h"
 #include "raylib.h"
 #include "runtime/tek_live_settings.h"
@@ -505,17 +511,27 @@ namespace host_input
             static std::array<bool, 3> lastMouse{};
             static std::array<Gamepad, kGamepads> lastPads{};
             bool connected = false, padUsed = false, keyboardUsed = false;
-            std::string usedName;
+            std::string usedName, padWhy, keyWhy; // v1.0.11 (item 29): the log line says what made the switch, as the other path
             for (size_t k = 0; k < g_keys.size(); ++k)
             {
                 const bool now = g_keys[k].load(std::memory_order_relaxed);
-                keyboardUsed |= now && !lastKeys[k] && !hotkeyNotGameInput(static_cast<int>(k)); // Dec 14: not F1 etc. (&& stops at the first false)
+                if (now && !lastKeys[k] && !hotkeyNotGameInput(static_cast<int>(k))) // Dec 14: not F1 etc.
+                {
+                    if (!keyboardUsed)
+                        keyWhy = "key " + std::to_string(k);
+                    keyboardUsed = true;
+                }
                 lastKeys[k] = now;
             }
             for (size_t b = 0; b < 3; ++b)
             {
                 const bool now = g_mouseButtons[b].load(std::memory_order_relaxed);
-                keyboardUsed |= now && !lastMouse[b];
+                if (now && !lastMouse[b])
+                {
+                    if (!keyboardUsed)
+                        keyWhy = "mouse button " + std::to_string(b);
+                    keyboardUsed = true;
+                }
                 lastMouse[b] = now;
             }
             for (int i = 0; i < kGamepads; ++i)
@@ -527,12 +543,25 @@ namespace host_input
                 connected = true;
                 const bool usedBefore = padUsed;
                 for (int b = 0; b < kButtons; ++b)
-                    padUsed |= now.buttons[static_cast<size_t>(b)] && !was.buttons[static_cast<size_t>(b)];
+                    if (!padUsed && now.buttons[static_cast<size_t>(b)] && !was.buttons[static_cast<size_t>(b)])
+                    {
+                        padUsed = true;
+                        padWhy = "button " + std::to_string(b);
+                    }
                 for (int b = 0; b < kButtons; ++b)
                     if (now.buttons[static_cast<size_t>(b)])
                         g_padActiveMs.store(steadyMs(), std::memory_order_relaxed);
                 for (int a = 0; a < 4; ++a)
-                    padUsed |= std::fabs(now.axes[static_cast<size_t>(a)]) > 0.5f && std::fabs(was.axes[static_cast<size_t>(a)]) <= 0.5f;
+                {
+                    const bool pushed = std::fabs(now.axes[static_cast<size_t>(a)]) > 0.5f;
+                    if (pushed) // v1.0.11: a stick held over is the controller in use too (the other path does the same)
+                        g_padActiveMs.store(steadyMs(), std::memory_order_relaxed);
+                    if (!padUsed && pushed && std::fabs(was.axes[static_cast<size_t>(a)]) <= 0.5f)
+                    {
+                        padUsed = true;
+                        padWhy = "stick axis " + std::to_string(a);
+                    }
+                }
                 if (padUsed && !usedBefore)
                     usedName = now.mapName.empty() || now.mapName == now.name ? now.name : now.name + " / " + now.mapName;
             }
@@ -541,10 +570,10 @@ namespace host_input
             if (focused && padUsed)
             {
                 notePadName(usedName.c_str());
-                noteDevice(tek_live::Controller);
+                noteDevice(tek_live::Controller, padWhy);
             }
             else if (focused && keyboardUsed)
-                noteDevice(tek_live::Keyboard);
+                noteDevice(tek_live::Keyboard, keyWhy);
         }
         std::lock_guard<std::mutex> lock(g_padMutex);
         g_pads = std::move(pads);
@@ -591,8 +620,64 @@ namespace host_input
         return key >= 0 && key < static_cast<int>(g_keys.size()) && g_keys[static_cast<size_t>(key)].load(std::memory_order_relaxed);
     }
 
+    // v1.0.11 test switch (item 20): TEK_TEST_FAKE_PAD="20:A,25:B" = a pretend controller 0 whose buttons (tek_pad_map
+    // names, or START / SELECT) are held 0.3 s at those seconds after the game first reads the controller. Tests only.
+    namespace
+    {
+        struct FakePress
+        {
+            double at;
+            int button;
+        };
+        const std::vector<FakePress> *fakePad()
+        {
+            static const std::vector<FakePress> *list = []() -> const std::vector<FakePress> *
+            {
+                const char *e = std::getenv("TEK_TEST_FAKE_PAD");
+                if (!e || !*e)
+                    return nullptr;
+                auto *v = new std::vector<FakePress>();
+                std::string all = e;
+                size_t start = 0;
+                while (start < all.size())
+                {
+                    size_t end = all.find(',', start);
+                    if (end == std::string::npos)
+                        end = all.size();
+                    const std::string item = all.substr(start, end - start);
+                    const size_t colon = item.find(':');
+                    if (colon != std::string::npos)
+                    {
+                        const std::string name = item.substr(colon + 1);
+                        int button = name == "START" ? GAMEPAD_BUTTON_MIDDLE_RIGHT : name == "SELECT" ? GAMEPAD_BUTTON_MIDDLE_LEFT : -1;
+                        for (int i = 0; i < tek_pad_map::kCount && button < 0; ++i)
+                            if (name == tek_pad_map::kPhys[i].id)
+                                button = tek_pad_map::kPhys[i].button;
+                        if (button >= 0)
+                            v->push_back({std::atof(item.substr(0, colon).c_str()), button});
+                    }
+                    start = end + 1;
+                }
+                std::fprintf(stderr, "[fake-pad] test controller: %zu presses\n", v->size());
+                return v;
+            }();
+            return list;
+        }
+        bool fakeDown(int button)
+        {
+            static const auto t0 = std::chrono::steady_clock::now();
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            for (const FakePress &f : *fakePad())
+                if (f.button == button && now >= f.at && now < f.at + 0.3)
+                    return true;
+            return false;
+        }
+    }
+
     bool gamepadAvailable(int gamepad)
     {
+        if (fakePad())
+            return gamepad == 0;
         if (!ours())
             return IsGamepadAvailable(gamepad);
         if (gamepad < 0 || gamepad >= kGamepads)
@@ -621,6 +706,8 @@ namespace host_input
     {
         if (gameInputBlocked())
             return false;
+        if (fakePad())
+            return gamepad == 0 && fakeDown(button);
         if (!ours())
             return IsGamepadButtonDown(gamepad, button);
         if (gamepad < 0 || gamepad >= kGamepads || button < 0 || button >= kButtons)
@@ -633,6 +720,8 @@ namespace host_input
     float gamepadAxis(int gamepad, int axis)
     {
         if (gameInputBlocked())
+            return (axis == GAMEPAD_AXIS_LEFT_TRIGGER || axis == GAMEPAD_AXIS_RIGHT_TRIGGER) ? -1.0f : 0.0f;
+        if (fakePad()) // the test controller's sticks rest
             return (axis == GAMEPAD_AXIS_LEFT_TRIGGER || axis == GAMEPAD_AXIS_RIGHT_TRIGGER) ? -1.0f : 0.0f;
         if (!ours())
             return GetGamepadAxisMovement(gamepad, axis);

@@ -62,6 +62,14 @@ namespace tek_vkout
     // Each window frame: the picture's place in raylib's screen coordinates, whether it is seen (false while the F1
     // menu / splash shows), and whether a new picture came. Presents when shown.
     void present(float x, float y, float w, float h, float screenW, float screenH, bool show, bool fresh);
+    bool preparing(); // v1.0.11: AMD FSR / frame generation shaders still being built on the first start
+    // v1.0.11: the area the output window covers (raylib's screen coordinates; the shape's area), called before
+    // present(). The window keeps this size while 4:3 and wide pictures take turns inside it, so frame generation
+    // is not made again at each change (0.5-2.5 s each, and one crash in AMD's driver). blurSides: the sides beside
+    // the picture get the blurred picture (as the copy path does), else black.
+    void setArea(float x, float y, float w, float h, bool blurSides);
+    // v1.0.11 item 21: VSync changed in the F1 menu (window thread)
+    void setVsync(bool on);
     // Anti-Lag 2's input marker: right before the window thread reads the keyboard / mouse / controllers.
     void markInput();
     void shutdown();

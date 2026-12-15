@@ -67,7 +67,7 @@ public:
     uint32_t kickFbrst() const noexcept { return m_kickFbrst; }
     void noteVu1Run(uint32_t vpuStatStopBits);
 
-    // A game-specific CSR read site that uses only CSR.FIELD (bit 13, the game thread's own): it reads without a fence
+    // A game-specific CSR read site that uses only CSR.FIELD or VSINT (the game thread's own): it reads without a fence
     // (before the game starts; VENDETTA_CHAIN_CSR_EXEMPT=0 ignores these). Up to 8 sites.
     void allowUnfencedCsrRead(uint32_t pc) noexcept;
     bool csrReadExempt(uint32_t pc) const noexcept;

@@ -167,6 +167,57 @@ def run(cmd, cwd=None, what=None, low_priority=False, env=None):
     return out
 
 
+# v1.0.11: how much of the HD step each script part is (v1.0.10 on an RX 9070 XT: upscale 166 s, BC7 110 s, BC7 check
+# 101 s; the intro about as long as the upscale), so the bar moves once through the whole step
+HD_PARTS = {'tex': (0.0, 0.45), 'bc7': (0.45, 0.2), 'bc7check': (0.65, 0.15), 'intro': (0.8, 0.2)}
+HD_PARTS_NO_INTRO = {'tex': (0.0, 0.55), 'bc7': (0.55, 0.25), 'bc7check': (0.8, 0.2)}
+HD_PARTS_INTRO_ONLY = {'intro': (0.0, 1.0)}
+
+
+def run_live(cmd, what, low_priority=False, parts=None):
+    """v1.0.11: like run(), but shows the script's '##progress <done> <total> <part> <text>' lines as they come (with
+    the time left for that part); every other line goes to the log. Used for the HD step (it ran 8 to 46 minutes with
+    no news on screen). At most one progress line a second reaches the screen and the log. parts = {part: (start,
+    share)}: where each part sits on the step's bar."""
+    t0 = time.time()
+    if LOG:
+        LOG.write('$ %s\n' % subprocess.list2cmdline(cmd))
+        LOG.flush()
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         creationflags=CREATE_NO_WINDOW | (BELOW_NORMAL if low_priority else 0))
+    tail, mark, last = [], {}, [0.0, None]
+    for raw in p.stdout:
+        line = raw.decode('utf-8', 'replace').rstrip('\r\n')
+        m = re.match(r'##progress (\d+) (\d+) (\S+) ?(.*)', line)
+        if not m:
+            tail.append(line)
+            del tail[:-200]
+            if LOG:
+                LOG.write(line + '\n')
+                LOG.flush()
+            continue
+        done, total, part, text = int(m.group(1)), max(1, int(m.group(2))), m.group(3), m.group(4)
+        t, first = mark.setdefault(part, (time.time(), done))
+        left = ''
+        # not from the first few: the start is slow (the model loads), so the guess waits for 5% and 10 s
+        if done - first >= total * 0.05 and time.time() - t > 10 and done < total:
+            sec = (time.time() - t) / (done - first) * (total - done)
+            left = ', about %d min left for this part' % max(1, round(sec / 60))
+        key = (part, done)
+        if key != last[1] and (time.time() - last[0] >= 1 or done >= total):
+            last[0], last[1] = time.time(), key
+            at, share = (parts or {}).get(part, (0.0, 1.0))
+            emit('progress', done=round(1000 * (at + share * min(1.0, done / total))), total=1000,
+                 text='%s: %d of %d%s' % (text or part, done, total, left))
+    if LOG:
+        LOG.write('-> exit %d, %.1f s\n' % (p.wait(), time.time() - t0))
+        LOG.flush()
+    if p.wait() != 0:
+        raise SetupError('command', '%s failed (exit %d).' % (what, p.returncode),
+                         ['The last lines of the log say why: use "Copy report" and send it to TeK.'])
+    return '\n'.join(tail)
+
+
 def sha256_file(path, chunk=8 << 20):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -806,6 +857,10 @@ def marker_path(dest):
     return setup_dir(dest, 'built.json')
 
 
+# the choices that make a build different (built.json keeps them; a changed one builds again). v1.0.11: + hd_intro
+BUILT_OPTIONS = ('achievements', 'hud', 'hd_intro')
+
+
 def already_built(dest, opts):
     m = marker_path(dest)
     exe = os.path.join(dest, 'game', GAMEDEF['exe_name'])
@@ -815,7 +870,7 @@ def already_built(dest, opts):
         d = json.load(open(m, encoding='utf-8'))
     except (OSError, ValueError):
         return False
-    want = {k: opts[k] for k in ('achievements', 'hud')}
+    want = {k: opts[k] for k in BUILT_OPTIONS}
     return d.get('build') == build_id() and d.get('options') == want
 
 
@@ -1296,8 +1351,12 @@ HD_RECIPES_BEFORE_MARKER = {'1.0.8': 'c25aeb7f8d909efd', '1.0.9': 'c25aeb7f8d909
 
 
 # v1.0.10 changed only what happens when the graphics card stops partway (batches, made again; upscale-textures.ps1):
-# packs of these recipes have the same pictures whenever that didn't happen, so a complete one is kept
-HD_RECIPES_SAME_WHEN_COMPLETE = {'c25aeb7f8d909efd'}
+# packs of these recipes have the same pictures whenever that didn't happen, so a complete one is kept.
+# v1.0.11 (Dec 15, 2026): emptied. The new level-recipe.tsv is matched by PCSX2's own hashes: 624 lines of the old
+# recipe made another picture (579 another palette, 45 other pixels), and ~1,040 pictures are new. No earlier pack
+# (v1.0.8/9 'c25aeb7f8d909efd', v1.0.10) has the same pictures, so every one is made again once (cleaner than taking
+# 624 names out: their right pictures would then wait for hd-later, and the new ones would be missing anyway).
+HD_RECIPES_SAME_WHEN_COMPLETE = set()
 # the 52 tiny textures (8x8 or smaller) are never made (TeK's v1.0.9 pack, Dec 14: exactly those 52 missing), + a few
 HD_PACK_MAY_MISS = 72
 
@@ -1323,7 +1382,7 @@ def hd_level_missing(dest):
 def hd_pack_kept(dest):
     """What hd-made.json should say (truthy) when the HD textures and HD intro in the game folder were made by this
     same recipe, or by one that makes the same pictures and the pack is complete (an update or a rebuild then keeps
-    them: ~10 minutes on a fast graphics card, much longer on slower ones); None otherwise."""
+    them: 10 to 20 minutes on a fast graphics card, up to an hour on others); None otherwise."""
     game = os.path.join(dest, 'game')
     bc7 = os.path.join(game, 'textures-hd-bc7', GAMEDEF['serial'])
     if not os.path.isdir(bc7) or not any(os.scandir(bc7)):
@@ -1355,6 +1414,12 @@ def hd_pack_kept(dest):
     return dict(made, kept_by=VERSION)
 
 
+def hd_recipe_names():
+    """The replacement names (no extension, lower case) level-recipe.tsv makes."""
+    with open(os.path.join(ROOT, 'tools', 'scripts', 'hd', 'level-recipe.tsv'), encoding='utf-8') as f:
+        return {os.path.splitext(l.split('\t', 1)[0])[0].lower() for l in f if l.strip() and not l.startswith('#')}
+
+
 def remove_wrong_hd(dest):
     """v1.0.10: the HD level pictures that setup made wrong before (level-wrong-names.txt: level-recipe.tsv named the
     wrong disc texture, e.g. the black shapes on the first mission's road) come out of a kept pack (the BC7 pack, the
@@ -1363,6 +1428,8 @@ def remove_wrong_hd(dest):
     try:
         with open(os.path.join(ROOT, 'tools', 'scripts', 'hd', 'level-wrong-names.txt'), encoding='utf-8') as f:
             names = {os.path.splitext(l.strip())[0].lower() for l in f if l.strip() and not l.startswith('#')}
+        # v1.0.11: never a name this recipe makes (it makes it right; 250 of v1.0.10's 260 came back that way)
+        names -= hd_recipe_names()
     except OSError:
         return 0
     n = 0
@@ -1377,9 +1444,11 @@ def remove_wrong_hd(dest):
     return n
 
 
-def make_hd(dest, full, allow_download=True, remake=False):
-    """The PC key pictures and HD fonts (always, seconds); with the HD option also the HD level textures and the HD
-    intro (Real-ESRGAN on the graphics card, about 10 minutes on a fast card with the v1.0.8 picture checks, longer on slower ones). All from the player's own disc."""
+def make_hd(dest, full, allow_download=True, remake=False, intro=True):
+    """The PC key pictures and HD fonts (always, seconds); with the HD option also the HD level textures and (unless
+    the player said no: intro=False) the HD intro (Real-ESRGAN on the graphics card; v1.0.10 took 8.5 min on an RX 9070 XT,
+    14 on an RTX 5070 Laptop, 46 on an RTX 3070 (v1.0.7); v1.0.11's recipe has ~30% more pictures). All from the
+    player's own disc."""
     cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
            os.path.join(ROOT, 'tools', 'scripts', 'hd', 'make-hd.ps1'), '-Data', dest, '-Python', sys.executable]
     if full:
@@ -1394,6 +1463,18 @@ def make_hd(dest, full, allow_download=True, remake=False):
         if kept:
             # v1.0.10: an update or a rebuild keeps the HD pictures made the same way (the fonts and key pictures were
             # made again by the step before); hd-made.json says which recipe made them, for the next update
+            mkv = os.path.join(dest, 'game', 'movies', 'intro.mkv')
+            if not intro and os.path.exists(mkv):
+                # v1.0.11: the player said no to the HD intro this time: the original intro plays
+                os.remove(mkv)
+                kept['intro'] = False
+                info('The HD intro is taken out (you chose the original intro).')
+            if intro and not kept.get('intro') and kept.get('intro_wanted') is False:
+                # v1.0.11: the pack was made without the HD intro by choice and the player wants it now: only the
+                # intro is made (a pack whose intro failed is not tried again on every update)
+                run_live(cmd + ['-Intro', '-RealEsrgan', esrgan], what='Making the HD intro', parts=HD_PARTS_INTRO_ONLY)
+                kept['intro'] = os.path.exists(mkv)
+            kept['intro_wanted'] = intro
             gone = remove_wrong_hd(dest)
             if gone:
                 info('Took out %d HD pictures that earlier versions made wrong (for example the black shapes on the '
@@ -1402,19 +1483,25 @@ def make_hd(dest, full, allow_download=True, remake=False):
             with open(hd_made_path(dest), 'w', encoding='utf-8') as f:
                 json.dump(kept, f, indent=1)
             n = sum(len(fs) for _r, _d, fs in os.walk(os.path.join(dest, 'game', 'textures-hd-bc7')))
-            info('The HD textures and HD intro from your last build are kept: made the same way (%d files), so they '
-                 'are not made again.' % n)
+            info('The HD textures%s from your last build are kept: made the same way (%d files), so they '
+                 'are not made again.' % (' and HD intro' if kept.get('intro') else '', n))
             write_hd_later(dest, esrgan, texconv)
             return
         if os.path.exists(hd_made_path(dest)):
             os.remove(hd_made_path(dest))   # a pack cut short must never look finished
-        cmd += ['-Level', '-Intro', '-RealEsrgan', esrgan, '-Texconv', texconv]
-    run(cmd, what='Making the HD textures' if full else 'Making the PC key pictures and HD fonts', low_priority=not full)
+        mkv = os.path.join(dest, 'game', 'movies', 'intro.mkv')
+        if not intro and os.path.exists(mkv):
+            os.remove(mkv)   # v1.0.11: no HD intro chosen: an earlier one must not keep playing
+        cmd += ['-Level'] + (['-Intro'] if intro else []) + ['-RealEsrgan', esrgan, '-Texconv', texconv]
+        run_live(cmd, what='Making the HD textures', parts=HD_PARTS if intro else HD_PARTS_NO_INTRO)
+    else:
+        run(cmd, what='Making the PC key pictures and HD fonts', low_priority=True)
     if full:
         write_hd_later(dest, esrgan, texconv)
         with open(hd_made_path(dest), 'w', encoding='utf-8') as f:
             json.dump({'recipe': hd_recipe_id(), 'version': VERSION, 'made': time.strftime('%Y-%m-%d %H:%M:%S'),
-                       'intro': os.path.exists(os.path.join(dest, 'game', 'movies', 'intro.mkv'))}, f, indent=1)
+                       'intro': os.path.exists(os.path.join(dest, 'game', 'movies', 'intro.mkv')),
+                       'intro_wanted': intro}, f, indent=1)
 
 
 def write_hd_later(dest, esrgan, texconv):
@@ -1564,6 +1651,7 @@ def prepare(a):
         emit('step', n=1, of=1, key='import', title='Bringing over your saves, settings, game files and HD textures')
         import_install(a.import_from, dest)
     opts = {'game': os.path.abspath(a.game) if a.game else '', 'hud': bool(a.hud),
+            'hd_intro': bool(a.hud) and not getattr(a, 'no_hd_intro', False),
             'achievements': not a.no_achievements}
     if not a.rebuild and already_built(dest, opts):
         emit('step', n=1, of=1, key='done', title='Already built')
@@ -1605,6 +1693,8 @@ def prepare(a):
         st.d['steps'] = {}   # another disc image or another TeKComps version: build again from the start
     if kept:
         st.d['steps'].update({'check': 'done', 'disc': 'done'})   # checked and copied by the earlier setup
+    if st.d.get('options', {}).get('hd_intro', opts['hud']) != opts['hd_intro']:
+        st.d['steps'].pop('hud', None)   # v1.0.11: the HD intro choice changed: the HD step runs again (it keeps the pack)
     st.d['options'] = opts
     st.d['version'] = VERSION
     st.d['build'] = build_id()
@@ -1618,7 +1708,9 @@ def prepare(a):
         steps.append(('achievements', 'Making the achievement pictures and sound from your disc'))
     steps.append(('keys', 'Making the PC key pictures and HD fonts from your disc'))
     if opts['hud']:
-        steps.append(('hud', 'Making the HD textures and HD intro from your disc (about 10 minutes on a fast graphics card, longer on slower ones; every HD picture is checked)'))
+        # v1.0.11: 8.5 min (RX 9070 XT) to 46 min (RTX 3070) with v1.0.10's recipe; this recipe has ~30% more pictures
+        steps.append(('hud', 'Making the HD textures%s from your disc (10 to 20 minutes on a fast graphics card, up to '
+                      'an hour on others; every HD picture is checked)' % (' and HD intro' if opts['hd_intro'] else '')))
     steps.append(('finish', 'Finishing'))
     t_all = time.time()
     gen = setup_dir(dest, 'work', 'gen')
@@ -1653,7 +1745,7 @@ def prepare(a):
         elif key == 'keys':
             make_hd(dest, False)
         elif key == 'hud':
-            make_hd(dest, True, a.allow_download, remake=a.fresh or (a.rebuild and bool(a.game)))
+            make_hd(dest, True, a.allow_download, remake=a.fresh or (a.rebuild and bool(a.game)), intro=opts['hd_intro'])
         elif key == 'finish':
             finish(dest, opts, a.keep_compiler)
         st.mark(key, 'done')
@@ -1699,7 +1791,7 @@ def finish(dest, opts, keep_compiler=False):
     # written last: the game counts as built only once everything above is done
     with open(marker_path(dest), 'w', encoding='utf-8') as f:
         json.dump({'build': build_id(), 'version': VERSION,
-                   'options': {k: opts[k] for k in ('achievements', 'hud')}}, f, indent=1)
+                   'options': {k: opts[k] for k in BUILT_OPTIONS}}, f, indent=1)
 
 
 # ---- repair, verify, report ---------------------------------------------------------------------------------------
@@ -1776,7 +1868,8 @@ def main(argv):
     p.add_argument('--game', default='')
     p.add_argument('--data', default='')
     p.add_argument('--allow-download', action='store_true', help='the player agreed to download the compiler')
-    p.add_argument('--hud', action='store_true', help='also make the HD level textures and HD intro from the disc (Real-ESRGAN, Vulkan; about 6 min on a fast graphics card)')
+    p.add_argument('--hud', action='store_true', help='also make the HD level textures and HD intro from the disc (Real-ESRGAN, Vulkan; 10 to 20 min on a fast graphics card, up to an hour on others)')
+    p.add_argument('--no-hd-intro', action='store_true', help='with --hud: no HD intro movie (the original intro plays)')
     p.add_argument('--no-achievements', action='store_true')
     p.add_argument('--keep-compiler', action='store_true')
     p.add_argument('--rebuild', action='store_true', help='build again even if it is already built')

@@ -2405,6 +2405,7 @@ void GS::flushOverlayUnlocked()
     {
         float minX, minY, maxX, maxY, width;
         std::vector<size_t> prims;
+        float anchorShift = 0.0f; // 1b: added to the middle that picks the anchor
     };
     std::vector<Element> elements;
     constexpr float kGapX = 8.0f, kGapY = 4.0f, kInside = 2.0f;
@@ -2449,7 +2450,7 @@ void GS::flushOverlayUnlocked()
                 continue;
             }
         }
-        elements.push_back({p.minX, p.minY, p.maxX, p.maxY, p.width, {i}});
+        elements.push_back({p.minX, p.minY, p.maxX, p.maxY, p.width, {i}, 0.0f});
     }
     for (size_t b = 1; b < elements.size();)
     {
@@ -2492,6 +2493,46 @@ void GS::flushOverlayUnlocked()
         elements.erase(elements.begin() + static_cast<std::ptrdiff_t>(b));
     }
 
+    // 1b. (v1.0.11, Punisher's message box) a narrower centre-third element beside a corner-third one, inside its height
+    // band, is part of it: the box's left column lies in the centre third and the rest in the right third, and the two
+    // were anchored apart (the box drawn in pieces with a gap at wide shapes). It joins the corner element.
+    for (size_t b = 0; b < elements.size();)
+    {
+        const Element &y = elements[b];
+        size_t into = b;
+        if (third(y.minX, y.maxX, y.width) == 1)
+            for (size_t a = 0; a < elements.size(); ++a)
+            {
+                const Element &x = elements[a];
+                if (a == b || third(x.minX, x.maxX, x.width) == 1)
+                    continue;
+                const bool beside = y.minX <= x.maxX + kGapX && y.maxX >= x.minX - kGapX;
+                const bool inBand = y.minY >= x.minY - kGapY && y.maxY <= x.maxY + kGapY;
+                if (beside && inBand && (y.maxX - y.minX) < (x.maxX - x.minX))
+                {
+                    into = a;
+                    break;
+                }
+            }
+        if (into == b)
+        {
+            ++b;
+            continue;
+        }
+        Element &x = elements[into];
+        const float xCentre = (x.minX + x.maxX) * 0.5f;
+        // the joined element keeps the corner element's third (its own middle could move into the centre third)
+        const float pull = xCentre - (std::min(x.minX, y.minX) + std::max(x.maxX, y.maxX)) * 0.5f;
+        x.minX = std::min(x.minX, y.minX);
+        x.maxX = std::max(x.maxX, y.maxX);
+        x.minY = std::min(x.minY, y.minY);
+        x.maxY = std::max(x.maxY, y.maxY);
+        x.anchorShift += pull;
+        x.prims.insert(x.prims.end(), y.prims.begin(), y.prims.end());
+        elements.erase(elements.begin() + static_cast<std::ptrdiff_t>(b));
+        b = 0;
+    }
+
     // 2. each element squeezed back to its shape around its anchor: x' = A + k (x - A)
     const float target = ps2_widescreen::targetAspect();
     const float k = target > 0.0f && ps2_widescreen::wideNow() ? (4.0f / 3.0f) / target : 1.0f; // 4:3 frame: no squeeze
@@ -2517,7 +2558,7 @@ void GS::flushOverlayUnlocked()
     for (const Element &e : elements)
     {
         const float w = e.width;
-        const float centre = (e.minX + e.maxX) * 0.5f;
+        const float centre = (e.minX + e.maxX) * 0.5f + e.anchorShift;
 
         float anchor = w * 0.5f, placedEdge = anchor;
         int kind = 1;

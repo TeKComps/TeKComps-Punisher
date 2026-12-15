@@ -5,6 +5,7 @@
 #include "raylib.h"
 #include "ps2_host_input.h"
 #include "runtime/ps2_host_settings.h"
+#include "runtime/tek_pad_map.h"
 #include "runtime/tek_live_settings.h"
 #include "runtime/tek_achievements.h"
 #include "runtime/tek_direct_present.h"
@@ -13,6 +14,7 @@
 #include "runtime/tek_pc_check.h"
 #include "runtime/tek_movies.h"
 #include "runtime/ps2_pad_rumble.h"
+#include "runtime/tek_restart.h"
 #include <ctime>
 
 #include <algorithm>
@@ -151,8 +153,24 @@ namespace tek_settings_menu
         } g_start;
         StartValues g_now; // what the menu has chosen for those
 
+        // v1.0.11 item 21: a change that only a new start uses (the footer's Restart now shows then)
+        bool restartPending()
+        {
+            const StartValues &a = g_start, &b = g_now;
+            const bool fullscreenStart = ps2_host_settings::get().mode == ps2_host_settings::WindowMode::Fullscreen;
+            return a.backend != b.backend || a.present != b.present || a.safeMode != b.safeMode || a.resolution != b.resolution ||
+                   a.hdTextures != b.hdTextures || a.hdLevel != b.hdLevel || a.output != b.output || a.fsr4 != b.fsr4 ||
+                   a.fsrQuality != b.fsrQuality || a.frameGen != b.frameGen || a.contentVersion != b.contentVersion ||
+                   a.unlockExtras != b.unlockExtras || (a.present == 1 && a.vsync != b.vsync) ||
+                   (fullscreenStart && (a.mode != b.mode || a.monitor != b.monitor || a.refresh != b.refresh));
+        }
+        bool g_restartAsk = false, g_restartAskFocus = false;
+
         // the key capture (Controls)
         int g_captureAction = -1;
+        int g_padCapture = -1;           // v1.0.11 item 20: game button being set (index into tek_pad_map::kGame)
+        bool g_padCaptureArmed = false;  // every controller button was let go since Set was pressed
+        bool g_padNavHeld = false;       // ImGui's controller navigation off until all buttons are up after a capture
         bool g_captureAdd = false;
         int g_captureFrames = 0;
 
@@ -163,11 +181,11 @@ namespace tek_settings_menu
             {"CROSS", "Use / grab / reload (Cross)", "E, R"},
             {"SQUARE", "Quick kill (Square)", "F"},
             {"TRIANGLE", "Slaughter (Triangle)", "Q"},
-            {"CIRCLE", "Circle", "X"},
+            {"CIRCLE", "Pick up / swap weapon (Circle)", "X"},
             {"L1", "Second gun / grenade (L1)", "G"}, // Dec 14: the 2nd gun when dual wielding (a player didn't find it)
             {"L2", "Crouch (L2)", "C"},
             {"R2", "Dive (R2)", "SPACE"},
-            {"L3", "L3", "LEFT_SHIFT, MOUSE_MIDDLE"},
+            {"L3", "Crouch (L3)", "LEFT_SHIFT, MOUSE_MIDDLE"}, // the game's own 2nd crouch button; it has no lock-on (v1.0.11, item 28)
             {"START", "Pause (Start)", "ENTER, ESCAPE"},
             {"SELECT", "Select", "TAB"},
             {"MOVE_FORWARD", "Move forward", "W"},
@@ -523,6 +541,32 @@ namespace tek_settings_menu
             return text.empty() ? kActions[action].defaults : text;
         }
 
+        // v1.0.11 item 20: a controller button for a game button; the game button that had it gets this one's old one
+        void setPadButton(int game, int phys)
+        {
+            const tek_pad_map::Map map = tek_pad_map::current();
+            auto put = [](int g, int p)
+            {
+                const std::string key = tek_pad_map::kGame[g];
+                tek_live::setBinding(("PAD_" + key).c_str(), g == p ? std::string() : std::string(tek_pad_map::kPhys[p].id));
+                std::string low = key;
+                for (auto &c : low)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                saveValue("controller", low.c_str(), quoted(tek_pad_map::kPhys[p].id));
+            };
+            for (int other = 0; other < tek_pad_map::kCount; ++other)
+                if (other != game && map[other] == phys)
+                    put(other, map[game]);
+            put(game, phys);
+        }
+
+        const char *padButtonName(int phys) // the controller button's name, PlayStation words in PlayStation mode
+        {
+            static const char *const kPs[tek_pad_map::kCount] = {"D-pad up", "D-pad down", "D-pad right", "D-pad left", "Cross",
+                                                                  "Square", "Triangle", "Circle", "L1", "L2", "L3", "R1", "R2", "R3"};
+            return tek_live::playStationIcons() ? kPs[phys] : tek_pad_map::kPhys[phys].label;
+        }
+
         void setBinding(int action, const std::string &text)
         {
             tek_live::setBinding(kActions[action].id, text == kActions[action].defaults ? std::string() : text);
@@ -538,6 +582,8 @@ namespace tek_settings_menu
                 return;
             g_open = on;
             g_captureAction = -1;
+            g_padCapture = -1;
+            g_restartAsk = false;
             tek_live::menuOpen().store(on, std::memory_order_relaxed);
             host_input::setMenuOpen(on);
             if (on)
@@ -619,6 +665,17 @@ namespace tek_settings_menu
                 }
             }
 
+            row("Blurred sides", "The title, menus, loading screens and movies are 4:3. On: a blurred copy of the picture fills the "
+                                 "sides. Off: black.");
+            {
+                bool on = live.blurSides.load();
+                if (toggle("##blursides", &on))
+                {
+                    live.blurSides = on;
+                    saveValue("display", "blur_sides", on ? "true" : "false");
+                }
+            }
+
             row("Picture filter", "CRT: the lines of an old TV. Color help: shifts the colors you see less well into ones you see "
                                     "better. (Picture path Copy only.)");
             {
@@ -640,13 +697,20 @@ namespace tek_settings_menu
                 }
             }
 
-            row("Window", "Borderless: a frameless window the size of the screen.", g_now.mode != g_start.mode);
+            // v1.0.11 item 21: Window, Monitor and VSync change at once (the window's thread applies them, applyWindowLive);
+            // a fullscreen start keeps the tag (its screen mode is set at start)
+            const bool fullscreenStart = ps2_host_settings::get().mode == ps2_host_settings::WindowMode::Fullscreen;
+            row("Window", "Borderless: a frameless window the size of the screen.", fullscreenStart && g_now.mode != g_start.mode);
             if (combo("##mode", &g_now.mode, {"Window", "Borderless"}))
+            {
                 saveValue("display", "mode", quoted(g_now.mode == 0 ? "window" : "borderless"));
+                if (!g_appMode)
+                    live.wantMode = g_now.mode;
+            }
 
             // TeKComps (Dec 7, TeK: "players can pick their monitor"): which monitor the game opens on, next start
-            row("Monitor", "Which monitor the game opens on. If it isn't plugged in, the game opens on the main one. Next start.",
-                g_now.monitor != g_start.monitor);
+            row("Monitor", "Which monitor the game is on. If it isn't plugged in, the game opens on the main one.",
+                fullscreenStart && g_now.monitor != g_start.monitor);
             {
                 const int count = std::max(1, GetMonitorCount());
                 std::vector<std::string> names;
@@ -666,14 +730,24 @@ namespace tek_settings_menu
                 if (combo("##monitor", &g_now.monitor, items))
                 {
                     saveValue("display", "monitor", std::to_string(g_now.monitor + 1));
-                    std::fprintf(stderr, "[menu] monitor: %d (next start)\n", g_now.monitor + 1);
+                    if (!g_appMode)
+                        live.wantMonitor = g_now.monitor;
+                    std::fprintf(stderr, "[menu] monitor: %d\n", g_now.monitor + 1);
                 }
             }
 
-            row("VSync", "Wait for the screen before showing each picture (no tearing).", g_now.vsync != g_start.vsync);
+            // Direct present: PCSX2 owns that picture's swapchain, so its vsync waits for the next start
+            row("VSync", "Wait for the screen before showing each picture (no tearing).", g_start.present == 1 && g_now.vsync != g_start.vsync);
             if (toggle("##vsync", &g_now.vsync))
+            {
                 saveValue("display", "vsync", g_now.vsync ? "true" : "false");
+                if (!g_appMode)
+                    live.wantVsync = g_now.vsync ? 1 : 0;
+            }
 
+            // the refresh rate is used only by Fullscreen (Window and Borderless keep the desktop's): shown only there
+            if (fullscreenStart)
+            {
             row("Refresh rate", "Automatic: the screen's rate when it suits the game's 60 frames a second.",
                 g_now.refresh != g_start.refresh);
             {
@@ -689,8 +763,9 @@ namespace tek_settings_menu
                               g_now.refresh == 0 ? quoted("automatic") : g_now.refresh == 1 ? quoted("smoothest")
                                                : g_now.refresh == 2 ? std::string("0") : std::to_string(g_start.refreshHz));
             }
+            }
 
-            row("TeK splash", "The TeK logo while the game starts (any key skips it). Next start.", g_now.splash != g_start.splash);
+            row("TeK splash", "The TeK logo while the game starts (any key skips it). Next start.");
             if (toggle("##splash", &g_now.splash))
                 saveValue("display", "splash", g_now.splash ? "true" : "false");
 
@@ -736,13 +811,13 @@ namespace tek_settings_menu
                     saveValue("display", "fps_lock", lock ? "30" : "0");
                 }
             }
-            row("Game clock", "120 Hz lets the game draw up to 120 frames a second; gameplay can't hold it yet (a test).",
-                g_now.clockHz != g_start.clockHz);
+            row("Game clock", "120 Hz lets the game draw up to 120 frames a second; gameplay can't hold it yet (a test).");
             {
                 int clock = g_now.clockHz >= 120 ? 1 : 0;
                 if (combo("##clock", &clock, {"60 Hz (normal)", "120 Hz (test)"}))
                 {
                     g_now.clockHz = clock ? 120 : 60;
+                    live.clockHz = g_now.clockHz; // live (v1.0.11 item 21)
                     saveValue("performance", "game_clock_hz", std::to_string(g_now.clockHz));
                 }
             }
@@ -765,7 +840,7 @@ namespace tek_settings_menu
                                    "screen): what was tested to work on it. AMD: tested on a Radeon RX 9070 XT. NVIDIA and Intel: "
                                    "the safest settings (Direct3D 11, Copy, 3x or 2x), and on NVIDIA HD textures are OFF for now "
                                    "because they break most textures there.");
-                ImGui::TextWrapped("Change any of them below. Most are used from the next start (\"restart to apply\" shows after a change). If the picture "
+                ImGui::TextWrapped("Change any of them below. Most need a restart: \"restart to apply\" shows after a change, and Restart now at the bottom does it. If the picture "
                                    "breaks, the game crashes or runs slowly after a change: turn Safe mode on (or the setting "
                                    "back), then restart. Higher resolution and HD textures cost more of your graphics card. "
                                    "Your settings are kept when you update.");
@@ -795,7 +870,7 @@ namespace tek_settings_menu
             if (toggle("##safemode", &g_now.safeMode))
                 saveValue("graphics", "safe_mode", g_now.safeMode ? "true" : "false");
 
-            row("Internal resolution", "How sharp the 3-D is: times the PS2's 640 x 448. Higher costs more each frame. For 6x and 8x set Picture path to Direct.",
+            row("Internal resolution", "How sharp the 3-D is: times the PS2's 640 x 448. Higher costs more each frame. For 5x and up set Picture path to Direct.",
                 g_now.resolution != g_start.resolution);
             {
                 char shown[48];
@@ -804,6 +879,12 @@ namespace tek_settings_menu
                     g_now.resolution = std::clamp(g_now.resolution, 2, 8);
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     saveValue("graphics", "internal_resolution", std::to_string(g_now.resolution));
+                if (g_now.resolution >= 5 && g_now.present == 0 && !g_now.frameGen) // v1.0.11 item 17 (frame generation needs Copy)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+                    ImGui::TextUnformatted("Set Picture path to Direct for this size (Copy moves every big picture through memory).");
+                    ImGui::PopStyleColor();
+                }
             }
 
             row("HD textures", "Redrawn sharp fonts and HUD. Off: the game's own textures (with the PC key prompts). Next start. "
@@ -1034,6 +1115,72 @@ namespace tek_settings_menu
                 for (int a = 0; a < kActionCount; ++a)
                     if (currentBinding(a) != kActions[a].defaults)
                         setBinding(a, kActions[a].defaults);
+
+            // v1.0.11 item 20: the controller's buttons
+            ImGui::Dummy(ImVec2(0.0f, 14.0f * s));
+            ImGui::PushFont(g_semibold, ImGui::GetStyle().FontSizeBase * 1.15f);
+            ImGui::TextUnformatted("Controller buttons");
+            ImGui::PopFont();
+            ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            ImGui::TextUnformatted("Set, then press the controller button. A button in use swaps with it. Start and Select "
+                                   "stay as they are. Changes work at once.");
+            ImGui::PopStyleColor();
+            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+            const tek_pad_map::Map padMap = tek_pad_map::current();
+            if (ImGui::BeginTable("padbuttons", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX))
+            {
+                ImGui::TableSetupColumn("action", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn("bound", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+                ImGui::TableSetupColumn("buttons", ImGuiTableColumnFlags_WidthFixed, 250.0f * s);
+                for (int g = 0; g < tek_pad_map::kCount; ++g)
+                {
+                    // the game button's name from the Keys table ("Fire (R1)"), else its PS2 name
+                    std::string name = tek_pad_map::kGame[g];
+                    for (int a = 0; a < kActionCount; ++a)
+                        if (std::strcmp(kActions[a].id, tek_pad_map::kGame[g]) == 0)
+                            name = kActions[a].name;
+                    if (name == "UP" || name == "DOWN" || name == "LEFT" || name == "RIGHT")
+                        name = "D-pad " + std::string(name == "UP" ? "up" : name == "DOWN" ? "down" : name == "LEFT" ? "left" : "right");
+                    ImGui::PushID(1000 + g);
+                    ImGui::TableNextRow(ImGuiTableRowFlags_None, 40.0f * s);
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(name.c_str());
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::AlignTextToFramePadding();
+                    if (g_padCapture == g)
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+                        ImGui::TextUnformatted("Press a controller button...  (Esc: cancel)");
+                        ImGui::PopStyleColor();
+                    }
+                    else
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, padMap[g] == g ? kDim : kText);
+                        ImGui::TextUnformatted(padButtonName(padMap[g]));
+                        ImGui::PopStyleColor();
+                    }
+                    ImGui::TableSetColumnIndex(2);
+                    if (ImGui::SmallButton("Set"))
+                    {
+                        g_padCapture = g;
+                        g_padCaptureArmed = false;
+                        g_padNavHeld = true;
+                    }
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(padMap[g] == g);
+                    if (ImGui::SmallButton("Default"))
+                        setPadButton(g, g);
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+            if (ImGui::Button("All buttons to default"))
+                for (int g = 0; g < tek_pad_map::kCount; ++g)
+                    if (tek_pad_map::current()[g] != g)
+                        setPadButton(g, g);
         }
 
         void pageAudio()
@@ -1058,10 +1205,13 @@ namespace tek_settings_menu
                 }
             }
             row("Achievement sound", "The sound when you earn an achievement: the game's own popup sound, a soft chime, or "
-                "none. Next start.", g_now.achievementSound != g_start.achievementSound);
+                "none.");
             if (combo("##achsound", &g_now.achievementSound, {"Game sound", "Chime", "Off"}))
+            {
+                live.achievementSound = g_now.achievementSound; // live (v1.0.11 item 21)
                 saveValue("sound", "achievement_sound",
                           quoted(g_now.achievementSound == 1 ? "chime" : g_now.achievementSound == 2 ? "off" : "game"));
+            }
             endRows();
         }
 
@@ -1104,8 +1254,7 @@ namespace tek_settings_menu
                     std::fprintf(stderr, "[menu] controller icons: %s\n", index == 1 ? "Xbox" : index == 2 ? "PlayStation" : "automatic");
                 }
             }
-            row("Skip the intro movie", "The game starts at its title screen (the movie still plays from Extras). Next start.",
-                g_now.skipIntro != g_start.skipIntro);
+            row("Skip the intro movie", "The game starts at its title screen (the movie still plays from Extras). Next start.");
             if (toggle("##skipintro", &g_now.skipIntro))
                 saveValue("gameplay", "skip_intro", g_now.skipIntro ? "true" : "false");
             // TeKComps (Dec 7): the version chosen on the first start, changeable here (tek_content.h)
@@ -1310,6 +1459,14 @@ namespace tek_settings_menu
         };
         GpuPreset g_gpuPresets[3];                        // AMD, NVIDIA, Intel
         int g_gpuPicked = -1, g_gpuFound = -1;            // 0 AMD, 1 NVIDIA, 2 Intel
+        // v1.0.11 item 17: on a screen over 1440 high, AMD / NVIDIA can pick "Sharper (4K)": 5x, Direct picture path
+        bool g_gpuSharper = false;
+        int gameScreenHeight()
+        {
+            if (const char *t = env("TEK_TEST_SCREEN_HEIGHT")) // stand-in test: a 4K screen
+                return std::atoi(t);
+            return GetMonitorHeight(GetCurrentMonitor());
+        }
         double g_gpuShownAt = -1.0, g_gpuPickedAt = -1.0;
         bool g_gpuShot = false, g_gpuPickedShot = false;
         const char *const kGpuKeys[3] = {"amd", "nvidia", "intel"};
@@ -1391,6 +1548,12 @@ namespace tek_settings_menu
                 saveValues(g_gpuPresets[pick].values);
                 result = std::string("the ") + kGpuKeys[pick] + " preset (player picked " + kGpuNames[pick] +
                          (g_gpuPresets[pick].tested.empty() ? "; not played on that kind of card yet)" : "; tested)");
+                if (g_gpuSharper && pick < 2 && gameScreenHeight() > 1440)
+                {
+                    saveValues({{"graphics", "internal_resolution", "5"}, {"graphics", "present", "\"direct\""},
+                                {"graphics", "output", "\"normal\""}, {"graphics", "frame_generation", "false"}});
+                    result += "; Sharper (4K): 5x, Direct";
+                }
                 if (pick != g_gpuFound)
                     result += std::string("; this PC has ") + (g_gpuFound >= 0 ? kGpuNames[g_gpuFound] : "an unknown card");
             }
@@ -1409,8 +1572,11 @@ namespace tek_settings_menu
                 tek_live::choiceOpen().store(false, std::memory_order_relaxed);
                 host_input::setMenuOpen(false);
             }
-            std::fprintf(stderr, "[menu] graphics card choice: %s (%s); the settings take effect at the next start\n",
-                         result.c_str(), why);
+            std::fprintf(stderr, "[menu] graphics card choice: %s (%s)\n", result.c_str(), why);
+            // v1.0.11 item 21: a card's settings are used at once: the game starts again (nothing to lose yet: the first
+            // movie is still waiting)
+            if (pick >= 0 && pick < 3 && !g_gpuPresets[pick].values.empty())
+                tek_restart::request();
         }
 
         void drawGpuChoice()
@@ -1421,7 +1587,8 @@ namespace tek_settings_menu
                 g_gpuShownAt = GetTime();
             ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(8, 8, 10, 245));
             // the window fits its content (a line more when the driver warning shows)
-            const float tall = 640.0f + (tek_pc::driverWarning().empty() ? 0.0f : 34.0f);
+            const float tall = 640.0f + (tek_pc::driverWarning().empty() ? 0.0f : 34.0f) +
+                               ((gameScreenHeight() > 1440 && (g_gpuPicked == 0 || g_gpuPicked == 1)) ? 90.0f : 0.0f); // the 4K box
             const ImVec2 size(std::min(io.DisplaySize.x * 0.92f, 1180.0f * s), std::min(io.DisplaySize.y * 0.92f, tall * s));
             ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
             ImGui::SetNextWindowSize(size, ImGuiCond_Always);
@@ -1457,10 +1624,10 @@ namespace tek_settings_menu
                     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(rgb(0x14, 0x24, 0x3D)), 12.0f * s);
                     dl->AddRectFilled(p, ImVec2(p.x + 5.0f * s, p.y + h), ImGui::GetColorU32(kAccent), 3.0f * s);
                     dl->AddText(g_semibold, 19.0f * s, ImVec2(p.x + 20.0f * s, p.y + 12.0f * s), ImGui::GetColorU32(kAccent),
-                                "TAKES EFFECT AT THE NEXT START");
+                                "THE GAME RESTARTS ONCE TO USE THEM");
                     dl->AddText(g_regular, 18.0f * s, ImVec2(p.x + 20.0f * s, p.y + 40.0f * s), ImGui::GetColorU32(kText),
-                                "These graphics settings are used from the next time you start the game. This start uses "
-                                "the settings you have now.",
+                                "After you pick, the game closes and starts again by itself (a few seconds) with these "
+                                "graphics settings. Keep my settings: no restart.",
                                 nullptr, w - 40.0f * s);
                     ImGui::Dummy(ImVec2(w, h));
                 }
@@ -1518,6 +1685,14 @@ namespace tek_settings_menu
                         g_gpuPickedAt = GetTime();
                     }
                 }
+                if (gameScreenHeight() > 1440 && (g_gpuPicked == 0 || g_gpuPicked == 1))
+                {
+                    ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+                    ImGui::Checkbox("Sharper for this 4K screen: 5x resolution (3200 x 2240), Direct picture path "
+                                    "(no frame generation). Needs a fast graphics card.", &g_gpuSharper);
+                }
+                if (const char *t = env("TEK_TEST_GPU_SHARPER"); t && *t == '1')
+                    g_gpuSharper = true;
                 ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
                 // Keep my settings (left), Use <card> settings (right)
                 ImGui::PushFont(g_semibold, 19.0f * s);
@@ -1859,6 +2034,49 @@ namespace tek_settings_menu
             ImGui::PopStyleColor();
         }
 
+        // ---- v1.0.11 item 20: the controller button capture --------------------------------------------------------
+        bool anyPadButtonDown(int *which)
+        {
+            for (int pad = 0; pad < 4; ++pad)
+                for (int p = 0; p < tek_pad_map::kCount; ++p)
+                    if (IsGamepadAvailable(pad) && IsGamepadButtonDown(pad, tek_pad_map::kPhys[p].button))
+                    {
+                        if (which)
+                            *which = p;
+                        return true;
+                    }
+            return false;
+        }
+
+        void runPadCapture()
+        {
+            ImGuiIO &io = ImGui::GetIO();
+            if (g_padCapture >= 0)
+            {
+                if (IsKeyPressed(KEY_ESCAPE))
+                    g_padCapture = -1;
+                else
+                {
+                    int down = -1;
+                    if (!anyPadButtonDown(&down))
+                        g_padCaptureArmed = true; // the press that chose Set is over
+                    else if (g_padCaptureArmed)
+                    {
+                        setPadButton(g_padCapture, down);
+                        g_padCapture = -1;
+                    }
+                }
+            }
+            // ImGui's controller navigation stays off from Set until the capture is over and every button is up again,
+            // so the captured button doesn't also press Set (or Back) in the menu
+            if (g_padCapture < 0 && g_padNavHeld && !anyPadButtonDown(nullptr))
+                g_padNavHeld = false;
+            if (g_padCapture >= 0 || g_padNavHeld)
+                io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+            else
+                io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        }
+
         // ---- the key capture ------------------------------------------------------------------------------------------
         void runCapture()
         {
@@ -2065,7 +2283,8 @@ namespace tek_settings_menu
 
         if (g_appMode) // the settings program: always open; Esc quits (unless a list or a key capture is open)
         {
-            if (g_captureAction < 0 && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && IsKeyPressed(KEY_ESCAPE))
+            if (g_captureAction < 0 && g_padCapture < 0 && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+                IsKeyPressed(KEY_ESCAPE))
                 g_appAction = 2;
             return true;
         }
@@ -2078,7 +2297,8 @@ namespace tek_settings_menu
             open(!g_open, "F1");
         else if (chordPressed)
             open(!g_open, "Back + Start");
-        else if (g_open && g_captureAction < 0 && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+        else if (g_open && g_captureAction < 0 && g_padCapture < 0 && !g_padNavHeld &&
+                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
                  (IsKeyPressed(KEY_ESCAPE) || (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))))
             open(false, IsKeyPressed(KEY_ESCAPE) ? "Esc" : "B");
         return g_open;
@@ -2152,7 +2372,7 @@ namespace tek_settings_menu
             ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
 
             // L1 / R1 (and Page Up / Page Down) change the page
-            if (g_captureAction < 0)
+            if (g_captureAction < 0 && g_padCapture < 0 && !g_padNavHeld)
             {
                 const bool prev = IsKeyPressed(KEY_PAGE_UP) || (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_TRIGGER_1));
                 const bool next = IsKeyPressed(KEY_PAGE_DOWN) || (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_TRIGGER_1));
@@ -2206,6 +2426,9 @@ namespace tek_settings_menu
 
             // the page
             ImGui::BeginChild("page", ImVec2(0.0f, bodyH), ImGuiChildFlags_NavFlattened);
+            // test switch (v1.0.11): TEK_MENU_SCROLL=<0-1> scrolls the page that far down (pictures of the lower parts)
+            if (const char *scroll = env("TEK_MENU_SCROLL"))
+                ImGui::SetScrollY(ImGui::GetScrollMaxY() * std::clamp(static_cast<float>(std::atof(scroll)), 0.0f, 1.0f));
             if (g_focusPage)
             {
                 ImGui::SetKeyboardFocusHere();
@@ -2260,8 +2483,48 @@ namespace tek_settings_menu
                 if (ImGui::Button("Quit", ImVec2(120.0f * s, 0.0f)))
                     g_appAction = 2;
             }
+            else if (g_restartAsk)
+            {
+                // "Not now" has the focus, so a double press of A can't lose the player's progress
+                ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - 700.0f * s);
+                ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+                ImGui::TextUnformatted("Restart the game now? Anything since your last save is lost.");
+                ImGui::PopStyleColor();
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - 250.0f * s);
+                if (g_restartAskFocus)
+                {
+                    ImGui::SetKeyboardFocusHere();
+                    g_restartAskFocus = false;
+                }
+                if (ImGui::Button("Not now", ImVec2(120.0f * s, 0.0f)))
+                    g_restartAsk = false;
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, kAmber);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+                if (ImGui::Button("Restart", ImVec2(120.0f * s, 0.0f)))
+                {
+                    g_restartAsk = false;
+                    tek_restart::request();
+                    open(false, "Restart now");
+                }
+                ImGui::PopStyleColor(2);
+            }
             else
             {
+                if (restartPending())
+                {
+                    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - 290.0f * s);
+                    ImGui::PushStyleColor(ImGuiCol_Button, kAmber);
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+                    if (ImGui::Button("Restart now", ImVec2(160.0f * s, 0.0f)))
+                    {
+                        g_restartAsk = true;
+                        g_restartAskFocus = true;
+                    }
+                    ImGui::PopStyleColor(2);
+                    ImGui::SameLine();
+                }
                 ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - 120.0f * s);
                 if (ImGui::Button("Close", ImVec2(120.0f * s, 0.0f)))
                     open(false, "Close button");
@@ -2269,6 +2532,7 @@ namespace tek_settings_menu
         }
         ImGui::End();
         runCapture();
+        runPadCapture();
 
         ImGui::PopFont();
         style = saved;

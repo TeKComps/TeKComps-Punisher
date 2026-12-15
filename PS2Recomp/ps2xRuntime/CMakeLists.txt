@@ -402,6 +402,8 @@ add_library(ps2_runtime STATIC
     src/lib/tek_pc_check.cpp
     src/lib/tek_direct_present.cpp
     src/lib/tek_achievements.cpp
+    src/lib/tek_restart.cpp
+    src/lib/tek_textbits.cpp
     src/lib/tek_latency.cpp
     src/lib/tek_low_latency.cpp
     src/lib/tek_lag_meter.cpp

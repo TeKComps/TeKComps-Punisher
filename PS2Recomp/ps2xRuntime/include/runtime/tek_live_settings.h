@@ -19,6 +19,14 @@ namespace tek_live
         std::atomic<int> fov{100};                // TEK_FOV, percent 80-130
         std::atomic<float> wideAspect{0.0f};      // VENDETTA_WIDESCREEN as width / height; 0 = 4:3
         std::atomic<bool> stretch{false};         // shape = "stretch"
+        // v1.0.11 item 21: settings the F1 menu now changes in a running game
+        std::atomic<int> clockHz{60};          // TEK_VBLANK_HZ: 60 or 120 (the menu), 30-240 (tests)
+        std::atomic<int> achievementSound{0};  // 0 the game's sound, 1 the chime, 2 off (TEK_ACHIEVEMENT_SOUND)
+        // asked by the menu, done by the window's thread between two pictures; -1 = nothing asked
+        std::atomic<int> wantMode{-1};         // 0 window, 1 borderless
+        std::atomic<int> wantMonitor{-1};      // index (0 = the main one)
+        std::atomic<int> wantVsync{-1};        // 0 off, 1 on
+        std::atomic<bool> blurSides{true};        // TEK_BLUR_SIDES=0: black sides beside the 4:3 screens (v1.0.11 item 18)
         std::atomic<int> hudInset{0};             // TEK_HUD_INSET: widescreen HUD, 0 = at the screen's edges, 100 = 4:3 place
         std::atomic<int> pictureFilter{0};        // TEK_PICTURE_FILTER: 0 none, 1 crt, 2-4 color help red / green / blue
         std::atomic<int> hudScale{100};           // TEK_HUD_SCALE, percent 50-150: the HUD's corner elements (health, ammo, score)

@@ -9,6 +9,7 @@
 #include "ps2_host_backend.h"
 #include "ps2_host_input.h"
 #include "runtime/tek_live_settings.h"
+#include "runtime/tek_pad_map.h"
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -564,47 +565,38 @@ bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
 
     if (useGamepad)
     {
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
-            clearBit(PAD_UP);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
-            clearBit(PAD_DOWN);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT))
-            clearBit(PAD_LEFT);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
-            clearBit(PAD_RIGHT);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
-            clearBit(PAD_CROSS);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
-            clearBit(PAD_CIRCLE);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT))
-            clearBit(PAD_SQUARE);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP))
-            clearBit(PAD_TRIANGLE);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1))
-            clearBit(PAD_L1);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
-            clearBit(PAD_R1);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
-            clearBit(PAD_L2);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
-            clearBit(PAD_R2);
+        // v1.0.11 item 20: the 14 remappable buttons go through tek_pad_map (default = the old fixed pairs)
+        static const uint16_t kBits[tek_pad_map::kCount] = {PAD_UP, PAD_DOWN, PAD_RIGHT, PAD_LEFT, PAD_CROSS, PAD_SQUARE,
+                                                            PAD_TRIANGLE, PAD_CIRCLE, PAD_L1, PAD_L2, PAD_L3, PAD_R1, PAD_R2, PAD_R3};
+        const tek_pad_map::Map map = tek_pad_map::current();
+        for (int i = 0; i < tek_pad_map::kCount; ++i)
+            if (host_input::gamepadButtonDown(kGamepad, tek_pad_map::kPhys[map[i]].button))
+                clearBit(kBits[i]);
+        // Start and Select stay fixed
         if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT))
             clearBit(PAD_START);
         if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_LEFT))
             clearBit(PAD_SELECT);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_THUMB))
-            clearBit(PAD_L3);
-        if (host_input::gamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
-            clearBit(PAD_R3);
 
         float lx = host_input::gamepadAxis(kGamepad, GAMEPAD_AXIS_LEFT_X);
         float ly = host_input::gamepadAxis(kGamepad, GAMEPAD_AXIS_LEFT_Y);
         float rx = host_input::gamepadAxis(kGamepad, GAMEPAD_AXIS_RIGHT_X);
         float ry = host_input::gamepadAxis(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
-        data[6] = static_cast<uint8_t>(128 + lx * 127);
-        data[7] = static_cast<uint8_t>(128 + ly * 127);
-        data[4] = static_cast<uint8_t>(128 + rx * 127);
-        data[5] = static_cast<uint8_t>(128 + ry * 127);
+        // v1.0.11 item 6: a PC stick's circle has to reach the PS2 stick's full range (PCSX2's AxisScale 1.33), or the
+        // game's run and fast-turn limits are missed on diagonals; both ends must be reached (full left was 1, not 0).
+        // Test switch TEK_STICK_SCALE=<0.5-2>.
+        static const float stickScale = []
+        {
+            const char *v = std::getenv("TEK_STICK_SCALE");
+            const float f = v ? static_cast<float>(std::atof(v)) : 1.33f;
+            return (f >= 0.5f && f <= 2.0f) ? f : 1.33f;
+        }();
+        auto stick = [](float v)
+        { return static_cast<uint8_t>(std::lround(127.5f + std::clamp(v * stickScale, -1.0f, 1.0f) * 127.5f)); };
+        data[6] = stick(lx);
+        data[7] = stick(ly);
+        data[4] = stick(rx);
+        data[5] = stick(ry);
     }
     if (ps2_pad_layout::padIndex(port, slot) == keyboardPadIndex() && host_input::windowReady() && tekcomps_fps::enabled())
     {
@@ -743,4 +735,51 @@ bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
     data[2] = static_cast<uint8_t>(btns & 0xFF);
     data[3] = static_cast<uint8_t>(btns >> 8);
     return true;
+}
+
+// --- TeKComps v1.0.11 item 20: controller remapping (tek_pad_map.h) -------------------------------------------------
+namespace tek_pad_map
+{
+    extern const Phys kPhys[kCount] = {
+        {"DPAD_UP", "D-pad up", GAMEPAD_BUTTON_LEFT_FACE_UP},       {"DPAD_DOWN", "D-pad down", GAMEPAD_BUTTON_LEFT_FACE_DOWN},
+        {"DPAD_RIGHT", "D-pad right", GAMEPAD_BUTTON_LEFT_FACE_RIGHT}, {"DPAD_LEFT", "D-pad left", GAMEPAD_BUTTON_LEFT_FACE_LEFT},
+        {"A", "A", GAMEPAD_BUTTON_RIGHT_FACE_DOWN},                 {"X", "X", GAMEPAD_BUTTON_RIGHT_FACE_LEFT},
+        {"Y", "Y", GAMEPAD_BUTTON_RIGHT_FACE_UP},                   {"B", "B", GAMEPAD_BUTTON_RIGHT_FACE_RIGHT},
+        {"LB", "LB", GAMEPAD_BUTTON_LEFT_TRIGGER_1},                {"LT", "LT", GAMEPAD_BUTTON_LEFT_TRIGGER_2},
+        {"LS", "Left stick press", GAMEPAD_BUTTON_LEFT_THUMB},      {"RB", "RB", GAMEPAD_BUTTON_RIGHT_TRIGGER_1},
+        {"RT", "RT", GAMEPAD_BUTTON_RIGHT_TRIGGER_2},               {"RS", "Right stick press", GAMEPAD_BUTTON_RIGHT_THUMB}};
+    extern const char *const kGame[kCount] = {"UP", "DOWN", "RIGHT", "LEFT", "CROSS", "SQUARE", "TRIANGLE", "CIRCLE",
+                                              "L1", "L2", "L3", "R1", "R2", "R3"};
+
+    Map current()
+    {
+        static std::mutex m;
+        static uint32_t builtFor = UINT32_MAX;
+        static Map map{};
+        const uint32_t generation = tek_live::values().bindingsGeneration.load(std::memory_order_acquire);
+        std::lock_guard<std::mutex> lock(m);
+        if (builtFor == generation)
+            return map;
+        for (int i = 0; i < kCount; ++i)
+        {
+            map[i] = i;
+            const std::string text = tek_live::binding((std::string("PAD_") + kGame[i]).c_str());
+            for (int p = 0; p < kCount && !text.empty(); ++p)
+                if (_stricmp(text.c_str(), kPhys[p].id) == 0)
+                    map[i] = p;
+        }
+        // a hand-edited file could give two game buttons the same controller button: keep the first, the other gets
+        // its default (so no button does two things and none is lost)
+        std::array<int, kCount> owner;
+        owner.fill(-1);
+        for (int i = 0; i < kCount; ++i)
+        {
+            if (owner[map[i]] >= 0)
+                map[i] = i;
+            if (owner[map[i]] < 0)
+                owner[map[i]] = i;
+        }
+        builtFor = generation;
+        return map;
+    }
 }

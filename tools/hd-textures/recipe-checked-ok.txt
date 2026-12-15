@@ -1,0 +1,26 @@
+# TeKComps v1.0.11 (Dec 15, 2026): recipe lines over check-recipe.ps1's limit that are right in the game: setup's HD
+# picture for each was byte-equal to TeK's own HD pack in the v1.0.10 fresh-install test (v110-test\fresh-v110-c-kept).
+# The difference (16-23) is the 1x rebuild against a softer picture, not another texture.
+8b59d8345db9cf1f-9232e2a0091faa81-00001d93.png
+147ab04a3bb8bdd8-408b7b867811efb-00002213.png
+147ab04a3bb8bdd8-f9fdb98c7e3a35a-00002213.png
+44d548d3e0e1ab02-8d5bab02bda30e9a-00001153.png
+aee589a16c3a7a3e-24cec6f682b44908-00001593.png
+ea1680d7f89aaa48-7fa125d093a2a4b4-00002213.png
+e3b990b460e0e7a8-32605fafebe611ba-00001dd3.png
+87479d4dd330f14b-5ec7671663968983-00001153.png
+ae13bef8dcf96132-ee040e0c75ed1a79-00001993.png
+38fa42cdafa11e4e-f9ebceeed4967e02-00001dd3.png
+a96752d23fecbb61-85988f02993690a4-00001113.png
+6eb92e03deccb76a-9bb94268320603ff-00001553.png
+366fd960743648d5-2a514ee2ffba768-00001d93.png
+53edb8553c2c7afc-d740a6a98359da67-00001953.png
+aa272dc0704ad169-a96c1ea33e74ba19-00001993.png
+d26fbd7d0d3da79f-b95c36ce95a23bd5-00001153.png
+cd5319376a41818d-5e7a867f80d51421-00001593.png
+3ba79a3798aeb3e5-b46b47334c673ce6-00001dd3.png
+9472e4ec048c7f5b-91a257bff85ad1f6-00001513.png
+60abec8d059e0a07-328f602d22070758-00001953.png
+1f3b2ffb24271571-d06437b6b440be99-00001dd3.png
+a0501783ac4d8e85-c45e73ca681cb563-00001dd3.png
+3496f382a432707f-8877b9ffd7efee69-00001593.png

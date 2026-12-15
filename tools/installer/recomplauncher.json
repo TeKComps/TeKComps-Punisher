@@ -35,7 +35,7 @@
       {
         "id": "hd",
         "label": "Make the HD look (recommended): HD level textures and the HD intro from your disc",
-        "note": "Downloads Real-ESRGAN (45 MB) and texconv (1 MB) from github.com and adds about 6 minutes on a fast graphics card (longer on slower ones), once. The last HD pictures are made after you play (each shows from the next start). The PC key pictures and HD fonts are made either way.",
+        "note": "Downloads Real-ESRGAN (45 MB) and texconv (1 MB) from github.com and adds about 10 to 20 minutes on a fast graphics card (up to an hour on others), once. The last HD pictures are made after you play (each shows from the next start). The PC key pictures and HD fonts are made either way.",
         "args": ["--hud"],
         "os": ["windows"],
         "license": { "name": "Real-ESRGAN (BSD-3-Clause), DirectXTex texconv (MIT)", "url": "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE" }

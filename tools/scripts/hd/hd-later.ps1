@@ -25,6 +25,9 @@ try {
         $p = $l.Split("`t"); $names[$p[0]] = $true
         if ($p.Count -gt 1 -and $p[1] -eq 'hud') { $hudNames[$p[0]] = $true }
     }
+    # v1.0.11: the names setup's HD step had to leave out (the graphics card stopped on them) are tried again here
+    $extra = Join-Path $Game 'hd-later-extra.txt'
+    if (Test-Path -LiteralPath $extra) { foreach ($l in Get-Content -LiteralPath $extra) { if ($l) { $names[$l.Trim()] = $true } } }
     $bc7 = Join-Path $Game 'textures-hd-bc7\SLUS-20864'
     $hud = Join-Path $Game 'textures-hud\SLUS-20864'
     $work = Join-Path $Game 'hd-later-work'
@@ -48,8 +51,10 @@ try {
     "[hd-later] saved pictures: $seen, on the HD list and new: $new"
     if ($new -gt 0) {
         $up = Join-Path $work 'up\SLUS-20864'
+        . (Join-Path $hdTex 'esrgan-gpu.ps1')
+        $gpu = Get-EsrganGpu -Exe $RealEsrgan -Work $work
         & (Join-Path $hdTex 'upscale-textures.ps1') -Dumps $in -Out (Join-Path $up 'replacements') -MaxVariants 1000000 `
-            -Exe $RealEsrgan -Work (Join-Path $work 'upwork')
+            -Exe $RealEsrgan -Work (Join-Path $work 'upwork') -Gpu $gpu
         $made = @(Get-ChildItem -LiteralPath (Join-Path $up 'replacements') -Filter *.png -File)
         # the HUD ones: PNG (sharp), in both packs
         $hudUp = Join-Path $work 'hud\SLUS-20864\replacements'; New-Item -ItemType Directory -Force $hudUp | Out-Null

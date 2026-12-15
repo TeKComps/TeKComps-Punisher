@@ -1,5 +1,6 @@
 #include <cctype>
 // TeKComps: HD movies over the game's own movie player (tek_movies.h). Dec 7, 2026.
+#include "runtime/tek_blur_sides.h"
 #include "runtime/tek_movies.h"
 #include "raylib.h"
 
@@ -303,7 +304,10 @@ namespace tek_movies
         }
         g_active.store(true);
         // over the game's picture, keeping the movie's shape (black around it)
-        DrawRectangle(static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), BLACK);
+        // v1.0.11 item 18: the sides from the HD movie's own picture; they cover the game's picture too, so no black box then
+        if (!tek_blur_sides::draw(tex, Rectangle{0, 0, static_cast<float>(mv->w), static_cast<float>(mv->h)}, Rectangle{x, y, w, h},
+                                  static_cast<float>(GetRenderWidth()), static_cast<float>(GetRenderHeight())))
+            DrawRectangle(static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), BLACK);
         const float scale = std::min(w / mv->w, h / mv->h);
         const float dw = mv->w * scale, dh = mv->h * scale;
         DrawTexturePro(tex, Rectangle{0, 0, static_cast<float>(mv->w), static_cast<float>(mv->h)},
