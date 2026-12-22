@@ -10,6 +10,11 @@ param([switch]$Reconfigure, [int]$Jobs = 0, [switch]$Release)
 # Not 'Stop': in Windows PowerShell 5.1 that turns CMake's harmless warnings (stderr) into fatal errors.
 # Failures are caught by the $LASTEXITCODE checks below instead.
 $ErrorActionPreference = 'Continue'
+# (Dec 21, 2026, TeK) nothing new on C:: temp files of this and everything it starts go to D:\TeK Temp
+if (Test-Path -LiteralPath 'D:\TeK Temp') { $env:TEMP = $env:TMP = 'D:\TeK Temp' }
+# zig's own cache too (it defaults to %LOCALAPPDATA%\zig); no space in this path
+$zigCache = Join-Path (Split-Path (Split-Path (Resolve-Path "$PSScriptRoot\..\..").Path)) 'zig-cache' # beside the project folder, when it is there
+if (-not $env:ZIG_GLOBAL_CACHE_DIR -and (Test-Path -LiteralPath $zigCache)) { $env:ZIG_GLOBAL_CACHE_DIR = $zigCache }
 
 $src  = (Resolve-Path "$PSScriptRoot\..\..").Path            # engine2-src
 $s    = $src -replace '\\','/'
@@ -17,7 +22,7 @@ $out  = Join-Path $src $(if ($Release) { 'PS2Recomp\out\win-release' } else { 'P
 if ($Release) {
     # read by tools\win-build\zig-cc.cmd / zig-cxx.cmd (each map quoted: the paths can have spaces)
     $zigExe = if ($env:TEK_ZIG) { $env:TEK_ZIG } else { Join-Path $env:LOCALAPPDATA 'Programs\Python\Python315\Lib\site-packages\ziglang\zig.exe' }
-    $maps = [ordered]@{ $src = '.'; (Split-Path $zigExe) = 'zig'; $env:LOCALAPPDATA = 'LOCALAPPDATA'; $env:USERPROFILE = 'USERPROFILE' }
+    $maps = [ordered]@{ $src = '.'; (Split-Path $zigExe) = 'zig'; $env:LOCALAPPDATA = 'LOCALAPPDATA'; $zigCache = 'zig-cache'; $env:USERPROFILE = 'USERPROFILE' }
     $flags = @('-g0')
     foreach ($k in $maps.Keys) {
         foreach ($form in @($k, ($k -replace '\\', '/'))) { $flags += '"-ffile-prefix-map=' + $form + '=' + $maps[$k] + '"' }

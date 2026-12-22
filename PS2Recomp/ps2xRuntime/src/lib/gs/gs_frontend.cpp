@@ -959,6 +959,7 @@ void GS::presentUnlocked(const GSDisplayRegs &regs, uint64_t vsyncTick, bool for
             verifyGpuMemoryUnlocked(vsyncTick);
     }
     ps2_host_profile::count(ps2_host_profile::GsPresents);
+    ps2_widescreen::markShown();
     if (flip)
         ps2_host_profile::count(ps2_host_profile::GsFlips);
     tek_framelog::log(flip ? "flip" : "vblank", static_cast<int64_t>(vsyncTick));
@@ -1977,6 +1978,9 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         m_ctx[ci].scissor.x1 = static_cast<uint16_t>((value >> 16) & 0x7FF);
         m_ctx[ci].scissor.y0 = static_cast<uint16_t>((value >> 32) & 0x7FF);
         m_ctx[ci].scissor.y1 = static_cast<uint16_t>((value >> 48) & 0x7FF);
+        m_clipSource[ci] = {};
+        if (m_packetData && m_regSource)
+            m_clipSource[ci] = {m_packetSerial, static_cast<uint32_t>(m_regSource - m_packetData)};
         break;
     }
     case GS_REG_ALPHA_1:
@@ -2379,6 +2383,11 @@ void GS::recordOverlayPrimitive(const GSPrimitiveBatch &batch, int vertexCount)
     prim.ofy = ofy;
     prim.width = static_cast<float>(std::max<uint32_t>(1u, ctx.frame.fbw) * 64u);
     prim.height = static_cast<float>(std::max<uint32_t>(1u, static_cast<uint32_t>(ctx.scissor.y1) + 1u));
+    prim.clipX0 = static_cast<uint16_t>(ctx.scissor.x0), prim.clipX1 = static_cast<uint16_t>(ctx.scissor.x1);
+    prim.clipY0 = static_cast<uint16_t>(ctx.scissor.y0), prim.clipY1 = static_cast<uint16_t>(ctx.scissor.y1);
+    prim.boxed = prim.clipX0 > 0 || static_cast<float>(prim.clipX1) + 1.0f < prim.width; // (the full right ammo bar is 0-626; the game's reset 0-639)
+    const ClipSource &clip = m_clipSource[batch.state.prim.ctxt ? 1 : 0];
+    prim.clipPacket = clip.packet, prim.clipOffset = clip.offset;
     prim.minX = prim.minY = 1e9f;
     prim.maxX = prim.maxY = -1e9f;
     prim.count = static_cast<uint8_t>(std::min(vertexCount, 3));
@@ -2389,6 +2398,20 @@ void GS::recordOverlayPrimitive(const GSPrimitiveBatch &batch, int vertexCount)
         prim.minY = std::min(prim.minY, batch.vertices[i].y - ofy);
         prim.maxY = std::max(prim.maxY, batch.vertices[i].y - ofy);
         prim.vertices[i] = m_vtxSource[i];
+    }
+    // test: TEK_HUD_SPRITE_LOG=1: each different HUD sprite once (place, texture, coordinates, wrap mode, packet place)
+    static const bool spriteLog = std::getenv("TEK_HUD_SPRITE_LOG") != nullptr;
+    if (spriteLog && prim.count >= 2)
+    {
+        static std::set<std::string> seen;
+        const auto &a = batch.vertices[0], &b = batch.vertices[1];
+        char line[320];
+        std::snprintf(line, sizeof(line), "x %.2f-%.2f y %.2f-%.2f u %.3f-%.3f v %.3f-%.3f st %.4f-%.4f %.4f-%.4f q %.3f fst %d tbp %u tbw %u psm %u tw %u th %u clamp %llx tex1 %llx rgba %u,%u,%u,%u",
+                      prim.minX, prim.maxX, prim.minY, prim.maxY, a.u / 16.0, b.u / 16.0, a.v / 16.0, b.v / 16.0, a.s, b.s, a.t, b.t, b.q,
+                      batch.state.prim.fst ? 1 : 0, ctx.tex0.tbp0, ctx.tex0.tbw, ctx.tex0.psm, 1u << ctx.tex0.tw, 1u << ctx.tex0.th,
+                      static_cast<unsigned long long>(ctx.clamp), static_cast<unsigned long long>(ctx.tex1), b.r, b.g, b.b, b.a);
+        if (seen.size() < 4000 && seen.insert(line).second)
+            std::fprintf(stderr, "[hudsprite] %s\n", line);
     }
     m_overlay.push_back(prim);
     m_holding = true;
@@ -2406,7 +2429,10 @@ void GS::flushOverlayUnlocked()
         float minX, minY, maxX, maxY, width;
         std::vector<size_t> prims;
         float anchorShift = 0.0f; // 1b: added to the middle that picks the anchor
+        uint64_t box = 0;         // v1.0.12: the clip box of its first primitive (0 = the whole screen)
     };
+    const auto boxOf = [](const OverlayPrimitive &p)
+    { return p.boxed ? 1ull << 63 | static_cast<uint64_t>(p.clipX0) << 48 | static_cast<uint64_t>(p.clipX1) << 32 | static_cast<uint64_t>(p.clipY0) << 16 | p.clipY1 : 0ull; };
     std::vector<Element> elements;
     constexpr float kGapX = 8.0f, kGapY = 4.0f, kInside = 2.0f;
     // which third of the screen a box's middle is in (its anchor below)
@@ -2440,7 +2466,9 @@ void GS::flushOverlayUnlocked()
             const bool notMuchWider = (p.maxX - p.minX) <= 2.0f * (e.maxX - e.minX) + 16.0f;
             const int edge = edgeSide(p.minX, p.maxX, p.width);
             const bool keepsCorner = edge >= 0 && third(e.minX, e.maxX, e.width) != edge;
-            if (touches && notMuchWider && !keepsCorner)
+            // v1.0.12: a button prompt (KICK DOOR) has a clip box of its own: what isn't in that box is not a part of it
+            const bool otherBox = boxOf(p) != e.box && third(p.minX, p.maxX, p.width) != third(e.minX, e.maxX, e.width);
+            if (touches && notMuchWider && !keepsCorner && !otherBox)
             {
                 e.minX = std::min(e.minX, p.minX);
                 e.maxX = std::max(e.maxX, p.maxX);
@@ -2450,7 +2478,7 @@ void GS::flushOverlayUnlocked()
                 continue;
             }
         }
-        elements.push_back({p.minX, p.minY, p.maxX, p.maxY, p.width, {i}, 0.0f});
+        elements.push_back({p.minX, p.minY, p.maxX, p.maxY, p.width, {i}, 0.0f, boxOf(p)});
     }
     for (size_t b = 1; b < elements.size();)
     {
@@ -2506,6 +2534,8 @@ void GS::flushOverlayUnlocked()
                 const Element &x = elements[a];
                 if (a == b || third(x.minX, x.maxX, x.width) == 1)
                     continue;
+                if (y.box != 0 && y.box != x.box) // v1.0.12: a prompt beside the guns: it went to the right with them, half cut off
+                    continue;
                 const bool beside = y.minX <= x.maxX + kGapX && y.maxX >= x.minX - kGapX;
                 const bool inBand = y.minY >= x.minY - kGapY && y.maxY <= x.maxY + kGapY;
                 if (beside && inBand && (y.maxX - y.minX) < (x.maxX - x.minX))
@@ -2541,6 +2571,8 @@ void GS::flushOverlayUnlocked()
         if (m_held[i].packet != 0u && m_held[i].packet != ~0ull)
             heldIndex[m_held[i].packet] = i;
     std::unordered_set<uint64_t> patched;
+    struct Clip { float x0, y0, x1, y1; uint64_t was; };
+    std::map<std::pair<uint64_t, uint32_t>, Clip> clips; // v1.0.12: by SCISSOR write: the box around where its elements went
     uint32_t anchors[3] = {};
     uint32_t unplaced = 0;
     // VENDETTA_WIDEHUDLOG=1: once a second; =2: every frame whose elements differ from the frame before
@@ -2573,6 +2605,15 @@ void GS::flushOverlayUnlocked()
             std::snprintf(line, sizeof(line), " %c(%.0f-%.0f,%.0f-%.0f)x%zu", "LCR"[kind], e.minX, e.maxX, e.minY, e.maxY,
                           e.prims.size());
             logText += line;
+            std::set<std::string> boxes;
+            for (size_t pi : e.prims)
+                if (const OverlayPrimitive &p = m_overlay[pi]; p.boxed)
+                {
+                    std::snprintf(line, sizeof(line), "[box %u-%u,%u-%u%s]", p.clipX0, p.clipX1, p.clipY0, p.clipY1, heldIndex.count(p.clipPacket) ? "" : " not held");
+                    boxes.insert(line);
+                }
+            for (const std::string &b : boxes)
+                logText += b;
         }
         // TeKComps: HUD scale / opacity / hide, for the corner elements only (health, ammo, score); the centre ones
         // (prompts, the pause menu, subtitles) stay as they are. Scaled around the element's own corner of the screen.
@@ -2584,6 +2625,16 @@ void GS::flushOverlayUnlocked()
         for (size_t pi : e.prims)
         {
             const OverlayPrimitive &p = m_overlay[pi];
+            if (p.boxed && !hide && p.clipPacket != 0u)
+            {
+                const auto placeX = [&](float x) { return placedEdge + k * scale * (x - anchor); };
+                const auto placeY = [&](float y) { return anchorY + scale * (y - anchorY); };
+                const Clip c{placeX(p.clipX0), placeY(p.clipY0), placeX(p.clipX1 + 1.0f), placeY(p.clipY1 + 1.0f),
+                             static_cast<uint64_t>(p.clipX0) | static_cast<uint64_t>(p.clipX1) << 16 | static_cast<uint64_t>(p.clipY0) << 32 | static_cast<uint64_t>(p.clipY1) << 48};
+                const auto [it, first] = clips.try_emplace({p.clipPacket, p.clipOffset}, c);
+                if (!first)
+                    it->second = {std::min(it->second.x0, c.x0), std::min(it->second.y0, c.y0), std::max(it->second.x1, c.x1), std::max(it->second.y1, c.y1), c.was};
+            }
             for (uint8_t v = 0; v < p.count; ++v)
             {
                 const VertexSource &src = p.vertices[v];
@@ -2627,6 +2678,20 @@ void GS::flushOverlayUnlocked()
             }
         }
     }
+    for (const auto &[where, c] : clips)
+    {
+        const auto held = heldIndex.find(where.first);
+        if (held == heldIndex.end() || where.second + 8u > m_held[held->second].bytes.size())
+            continue;
+        uint8_t *bytes = m_held[held->second].bytes.data() + where.second;
+        uint64_t now = 0;
+        std::memcpy(&now, bytes, 8);
+        if ((now & 0x07FF07FF07FF07FFull) != c.was)
+            continue; // not the write it was taken for: leave it
+        const auto pixel = [](float v) { return static_cast<uint64_t>(std::clamp(v, 0.0f, 2047.0f)); };
+        const uint64_t moved = pixel(std::floor(c.x0)) | pixel(std::ceil(c.x1) - 1.0f) << 16 | pixel(std::floor(c.y0)) << 32 | pixel(std::ceil(c.y1) - 1.0f) << 48;
+        std::memcpy(bytes, &moved, 8);
+    }
     if (log)
     {
         static auto lastLog = std::chrono::steady_clock::time_point{};
@@ -2644,6 +2709,33 @@ void GS::flushOverlayUnlocked()
                          logText.c_str());
         }
     }
+
+    // test: TEK_HUD_PACKET_DUMP=<seconds>: once, that long after the first 2-D layer, every packet of a 2-D layer that has the crosshair-sized picture
+    static const bool packetDump = std::getenv("TEK_HUD_PACKET_DUMP") != nullptr;
+    static bool dumped = false;
+    static const auto dumpStart = std::chrono::steady_clock::now();
+    static const int dumpWait = packetDump ? std::atoi(std::getenv("TEK_HUD_PACKET_DUMP")) : 0; // seconds after the first 2-D layer
+    if (packetDump && !dumped && std::chrono::steady_clock::now() - dumpStart >= std::chrono::seconds(dumpWait))
+        for (const OverlayPrimitive &p : m_overlay)
+            if (p.count == 2 && p.minX == 305.5f && p.maxX == 333.5f)
+            {
+                dumped = true;
+                for (const HeldGpuData &h : m_held)
+                {
+                    std::fprintf(stderr, "[hudpacket] serial %llu path %u reg %02x=%llx bytes %zu\n", static_cast<unsigned long long>(h.packet),
+                                 h.path, h.regAddr, static_cast<unsigned long long>(h.regValue), h.bytes.size());
+                    for (size_t o = 0; o + 16 <= h.bytes.size() && o < 640; o += 16)
+                    {
+                        uint64_t q[2];
+                        std::memcpy(q, h.bytes.data() + o, 16);
+                        std::fprintf(stderr, "[hudpacket]   +%zu %016llx %016llx\n", o, static_cast<unsigned long long>(q[0]), static_cast<unsigned long long>(q[1]));
+                    }
+                }
+                for (const OverlayPrimitive &q : m_overlay)
+                    std::fprintf(stderr, "[hudpacket] prim x %.1f-%.1f y %.1f-%.1f packet %llu offset %u\n", q.minX, q.maxX, q.minY, q.maxY,
+                                 static_cast<unsigned long long>(q.vertices[0].packet), q.vertices[0].offset);
+                break;
+            }
 
     // 3. everything held goes to the graphics card, in order
     std::vector<HeldGpuData> held;

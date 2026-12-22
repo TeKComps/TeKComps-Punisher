@@ -1,5 +1,6 @@
 // TeKComps: The Punisher (USA, SLUS-20864) - runtime overrides for PS2Recomp (DJV fork).
 // The player's own disc image is used (never shipped): disc\*.iso beside the game folder, or TEK_DISC=<path>.
+#include "runtime/tek_autoplay.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "game_overrides.h"
@@ -353,8 +354,12 @@ namespace
 // "rf_psx2_icon.ico"), so the slot can point at the constant. Cards made before v1.0.11 have no icon: the check gets an
 // empty slot for those (as it always had), so they stay valid. Set BEFORE the game's function (generated functions can
 // return half way, so "restore after" is not reliable). Found by the PUNISHER FABLE session.
-namespace ps2_stubs { bool tekCardFileExists(int32_t port, const char *relative); }
+namespace ps2_stubs { bool tekCardFileExists(int32_t port, const char *relative);
+                      void tekCardRepair(int32_t port, const char *folder, uintmax_t slotSize, int slots, const char *icon, uintmax_t iconSize); }
 namespace { constexpr uint32_t kTekIconSlot = 0x01A5F720u, kTekIconName = 0x00453EB0u; }
+// v1.0.12 item 2: repair once per run and port, and again after the game makes the folder (YES to "may be corrupt"
+// writes all 8 blanks next to the profiles); not at every check: a half-written blank would look like a stray file
+static bool g_tekCardRepaired[8] = {};
 PS2Runtime::RecompiledFunction g_tekCardCheck = nullptr, g_tekCardMake = nullptr, g_tekCardPick = nullptr;
 static void tekSetIconSlot(uint8_t *rdram, uint32_t value)
 {
@@ -364,12 +369,19 @@ static void tekSetIconSlot(uint8_t *rdram, uint32_t value)
 void tek_cardCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) // sub_1DDBE0(port | slot << 8)
 {
     const int32_t port = static_cast<int32_t>(GPR_U32(ctx, 4) & 0xFFu);
+    if (port >= 0 && port < 8 && !g_tekCardRepaired[port]) // v1.0.12 item 2: the folder the check counts, made right first
+    {
+        g_tekCardRepaired[port] = true;
+        ps2_stubs::tekCardRepair(port, "BASLUS-20864vol", 29936u, 8, "rf_psx2_icon.ico", 112728u);
+    }
     const bool icon = ps2_stubs::tekCardFileExists(port, "BASLUS-20864vol/rf_psx2_icon.ico");
     tekSetIconSlot(rdram, icon ? kTekIconName : 0u);
     g_tekCardCheck(rdram, ctx, runtime);
 }
 void tek_cardMake(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) // sub_1DD8D0: makes the save folder
 {
+    for (bool &r : g_tekCardRepaired)
+        r = false; // the next check repairs again
     tekSetIconSlot(rdram, kTekIconName);
     g_tekCardMake(rdram, ctx, runtime);
 }
@@ -831,7 +843,11 @@ static void tek_levelStart(uint8_t *rdram, R5900Context *ctx)
     static const char *pos = std::getenv("TEK_START_POS");
     static const char *event = std::getenv("TEK_START_EVENT");
     static const bool safe = std::getenv("TEK_START_SAFE") != nullptr;
-    if (!level && !pos && !event)
+    // TEK_START_WEAPON=<number in the weapon table, 0 = Colt 1911, 1 = Remington 870>: given through the game's own
+    // console line, once, 2 s into the level
+    static const char *weapon = std::getenv("TEK_START_WEAPON");
+    static bool armed = false;
+    if (!level && !pos && !event && !weapon)
         return;
     static uint32_t lastState = ~0u;
     static int frames = 0; // frames in this state
@@ -887,6 +903,22 @@ static void tek_levelStart(uint8_t *rdram, R5900Context *ctx)
             SET_GPR_U32(ctx, 6, 1u);
             std::cerr << "[start] player moved to " << pos << std::endl;
             ctx->pc = 0x14B6E0u; // returns to 0x15D900
+            return;
+        }
+    }
+    if (weapon && !armed && frames >= 120)
+    {
+        armed = true;
+        const int n = std::atoi(weapon);
+        if (n >= 0 && n < 27)
+        {
+            const char *name = reinterpret_cast<const char *>(rdram + 0x1A63A20u + 0x1D0u * static_cast<uint32_t>(n));
+            char line[76];
+            std::snprintf(line, sizeof(line), "set_player_weapon %s \"%.32s\"", std::getenv("TEK_START_WEAPON_SLOT") ? std::getenv("TEK_START_WEAPON_SLOT") : "right", name);
+            std::memcpy(rdram + 0x5EB210u + 0x40u, line, std::strlen(line) + 1); // copied by the function first thing
+            std::cerr << "[start] console: " << line << std::endl;
+            SET_GPR_U32(ctx, 4, 0x5EB250u);
+            ctx->pc = 0x18B1F0u; // returns to 0x15D900
             return;
         }
     }
@@ -953,6 +985,27 @@ void tek_blastHit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_tekBlastAt = tekGameSeconds(rdram);
     std::fprintf(stderr, "[blast]   after: health %.1f, death 0x%X%s\n", f(obj + 0xD4u), tekRd(rdram, obj + 0x824u),
                  ctx->pc == ra ? "" : " (not finished yet)");
+}
+
+// TEST ONLY (v1.0.12 item 6, TEK_LOG_SHOTS=1): where each shot goes. 0x1EE220 fires it: a2 = the muzzle, a3 = the shot's
+// matrix, direction at +0x18; the caller's direction before the spread is still at a3 + 0x30 (0x1ED050). Prints the
+// angle to the right and up of the aim, in degrees.
+PS2Runtime::RecompiledFunction g_tekShot = nullptr;
+void tek_shot(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t m = getRegU32(ctx, 7);
+    if (const uint32_t ra = getRegU32(ctx, 31); ra == 0x1ED0D0u || ra == 0x28CC80u)
+    {
+        auto f = [&](uint32_t at) { const uint32_t v = tekRd(rdram, at); float x; std::memcpy(&x, &v, 4); return x; };
+        const uint32_t from = ra == 0x28CC80u ? getRegU32(ctx, 4) + 0xA0u : m + 0x30u; // (bursts keep it in the gun)
+        const float d[3] = {f(m + 0x18u), f(m + 0x1Cu), f(m + 0x20u)}, a[3] = {f(from), f(from + 4u), f(from + 8u)};
+        const float len = std::sqrt(a[0] * a[0] + a[2] * a[2]);
+        const float r[3] = {len > 0.0f ? a[2] / len : 0.0f, 0.0f, len > 0.0f ? -a[0] / len : 0.0f};
+        const float u[3] = {a[1] * r[2] - a[2] * r[1], a[2] * r[0] - a[0] * r[2], a[0] * r[1] - a[1] * r[0]};
+        const float right = d[0] * r[0] + d[1] * r[1] + d[2] * r[2], up = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+        std::fprintf(stderr, "[shot] right %+.3f up %+.3f deg, aim %.4f %.4f %.4f\n", right * 57.29578f, up * 57.29578f, a[0], a[1], a[2]);
+    }
+    g_tekShot(rdram, ctx, runtime);
 }
 
 static void tek_blastFollow(uint8_t *rdram)
@@ -1148,6 +1201,36 @@ static void tek_weaponRounding(uint8_t *rdram)
               << " rounding differences set to the PS2 values" << std::endl;
 }
 
+// v1.0.12 item 6 (Kev, GitHub #5: shots from the hip always went right): the game's rand, 0x234608. It is newlib's: a
+// 64-bit state at [[0x433348] + 0xA8], state = state x 6364136223846793005 + 1, result = bits 32 to 62 (0 to 2^31 - 1).
+// The runtime's own rand gave 0 to 32767, and 0x1833B0 (the game's 0 to 1 number) divides by 2^31: it was always about
+// 0. In the shot spread (0x18A050) the angle around the aim was then always 0 (= right) and the distance from it always
+// the widest. The same 0-to-1 function is used all over the game.
+void tek_rand(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+{
+    uint32_t reent = 0;
+    std::memcpy(&reent, rdram + 0x433348u, 4);
+    uint32_t value = 0;
+    if (uint8_t *p = reent ? getMemPtr(rdram, reent + 0xA8u) : nullptr)
+    {
+        uint64_t state = 0;
+        std::memcpy(&state, p, 8);
+        state = state * 6364136223846793005ull + 1ull;
+        std::memcpy(p, &state, 8);
+        value = static_cast<uint32_t>(state >> 32) & 0x7FFFFFFFu;
+    }
+    setReturnS32(ctx, static_cast<int32_t>(value));
+    ctx->pc = getRegU32(ctx, 31);
+    static const bool log = std::getenv("TEK_RAND_LOG") != nullptr;
+    if (log)
+    {
+        static int n = 0;
+        if (n < 4)
+            std::fprintf(stderr, "[rand] %d: 0x%08x (%.4f)\n", n, value, value / 2147483648.0);
+        ++n;
+    }
+}
+
 void tek_frameClock(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     uint32_t animBefore = 0;
@@ -1157,6 +1240,7 @@ void tek_frameClock(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         tek_animClockFix(rdram, animBefore);
     tek_weaponRounding(rdram);
     tek_levelStart(rdram, ctx);
+    tek_autoplay::tick(rdram, g_tekCameraObject); // test only (TEK_AUTOPLAY=1)
     if (g_tekBlastHit)
         tek_blastFollow(rdram);
     static const bool clockLog = std::getenv("TEK_GAMECLOCK_LOG") != nullptr;
@@ -2612,6 +2696,10 @@ namespace
         startThreadDump(runtime);
         startHostProfile(runtime);
         runtime.replaceFunction(0x00235958u, tek_strtod);
+        if (std::getenv("TEK_LOG_SHOTS") && (g_tekShot = runtime.lookupFunction(0x001EE220u)))
+            runtime.replaceFunction(0x001EE220u, tek_shot);
+        if (const char *v = std::getenv("TEK_RAND"); !(v && *v == '0')) // TEK_RAND=0 = the old way (tests)
+            runtime.replaceFunction(0x00234608u, tek_rand); // v1.0.12 item 6: the PS2's own random numbers
         // Bink's clock without the false wraps (tek_radTimerRead)
         if ((g_tekRadTimer = runtime.lookupFunction(0x00336568u)))
             runtime.replaceFunction(0x00336568u, tek_radTimerRead);

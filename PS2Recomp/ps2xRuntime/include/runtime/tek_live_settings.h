@@ -20,6 +20,9 @@ namespace tek_live
         std::atomic<float> wideAspect{0.0f};      // VENDETTA_WIDESCREEN as width / height; 0 = 4:3
         std::atomic<bool> stretch{false};         // shape = "stretch"
         // v1.0.11 item 21: settings the F1 menu now changes in a running game
+        // v1.0.12: while PCSX2 waits for the screen itself (tek_direct::fitClock): the shortest vblank that screen can keep up
+        // with, whatever the game clock is set to (0 = no waiting). Faster, and the game would run in slow motion.
+        std::atomic<int> screenMinUs{0};
         std::atomic<int> clockHz{60};          // TEK_VBLANK_HZ: 60 or 120 (the menu), 30-240 (tests)
         std::atomic<int> achievementSound{0};  // 0 the game's sound, 1 the chime, 2 off (TEK_ACHIEVEMENT_SOUND)
         // asked by the menu, done by the window's thread between two pictures; -1 = nothing asked

@@ -1387,6 +1387,8 @@ bool PS2Runtime::initialize(const char *title)
             if (s_vulkanWindow)
                 parent = nullptr;
 #endif
+            if (parent)
+                tek_direct::fitClock(parent);
             tek_direct::createSurface(parent);
         }
         // TeKComps: the Vulkan output (TEK_VK_OUTPUT=1): our own swapchain in a child window over the picture, for AMD
@@ -3332,7 +3334,7 @@ static void applyWindowLive()
         }
     }
     {
-        // test switch TEK_TEST_LIVE_AT="20:borderless,30:window,40:vsync0,50:monitor1,60:clock120": what F1 asks for, at those
+        // test switch TEK_TEST_LIVE_AT="20:borderless,30:window,40:vsync0,50:monitor1,60:clock120,70:menu1,75:menu0": what F1 asks for, at those
         // seconds (the menu sets the same wants)
         static std::vector<std::pair<double, std::string>> steps = []
         {
@@ -3369,6 +3371,8 @@ static void applyWindowLive()
                     tv.wantMonitor = std::max(0, std::atoi(w.c_str() + 7) - 1);
                 else if (w.rfind("clock", 0) == 0)
                     tv.clockHz = std::atoi(w.c_str() + 5);
+                else if (w.rfind("menu", 0) == 0) // the game held still as with F1 open (no menu is drawn)
+                    tek_live::menuOpen().store(std::atoi(w.c_str() + 4) != 0, std::memory_order_relaxed);
                 step.second.clear();
             }
     }

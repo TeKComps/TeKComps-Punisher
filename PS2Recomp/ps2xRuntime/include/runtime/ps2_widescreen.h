@@ -34,13 +34,39 @@ namespace ps2_widescreen
         }
     }
 
-    // Game code: the frame being drawn is wide.
-    inline void markWideFrame() { detail::lastWideFrame().store(detail::nowMs(), std::memory_order_relaxed); }
+    namespace detail
+    {
+        inline std::atomic<uint32_t> &shownSinceWide() // new pictures shown since the last wide frame was begun
+        {
+            static std::atomic<uint32_t> value{0};
+            return value;
+        }
+    }
 
-    // A wide frame was drawn in the last `holdMs` milliseconds (the window shows the target shape).
+    // Game code: the frame being drawn is wide.
+    inline void markWideFrame()
+    {
+        detail::lastWideFrame().store(detail::nowMs(), std::memory_order_relaxed);
+        detail::shownSinceWide().store(0, std::memory_order_relaxed);
+    }
+    // The GS: a new picture goes to the screen (a flip, or drawn in place like a movie).
+    inline void markShown() { detail::shownSinceWide().fetch_add(1, std::memory_order_relaxed); }
+
+    // A wide frame was drawn in the last `holdMs` milliseconds (the window shows the target shape). v1.0.12: a hitch doesn't
+    // end that: the picture on the screen is still the wide one (it was squeezed to 4:3 for a moment in every hitch over
+    // 250 ms, seen in bar1). The wide one itself and one more may be shown after the mark; at most 2 seconds.
     inline bool wideNow(int64_t holdMs = 250)
     {
-        return targetAspect() > 0.0f && detail::nowMs() - detail::lastWideFrame().load(std::memory_order_relaxed) <= holdMs;
+        if (targetAspect() <= 0.0f)
+            return false;
+        const int64_t now = detail::nowMs(), last = detail::lastWideFrame().load(std::memory_order_relaxed);
+        const bool stillShown = last > 0 && detail::shownSinceWide().load(std::memory_order_relaxed) <= 2u;
+        if (stillShown && tek_live::paused()) // F1 open or paused in the background: the held picture keeps its shape, also
+        {                                     // for the moment after it goes on (it was squeezed to 4:3 behind the menu)
+            detail::lastWideFrame().store(now, std::memory_order_relaxed);
+            return true;
+        }
+        return now - last <= holdMs || (now - last <= 2000 && stillShown);
     }
 
     // TeKComps: the game's 3-D scene is being drawn (its projection ran), at any shape: the HUD options (scale,

@@ -338,7 +338,15 @@ private:
         float height = 448.0f;                                     // TeKComps: the scissor's height (HUD scale's anchor)
         uint8_t count = 0;
         VertexSource vertices[3];
+        // v1.0.12: the clip box (SCISSOR) it is drawn in, inclusive pixels, and where that register write sits. boxed = the
+        // game set a box narrower than the screen for it (the button prompts): it moves with the element, or cuts it off
+        uint16_t clipX0 = 0, clipX1 = 0, clipY0 = 0, clipY1 = 0;
+        bool boxed = false;
+        uint64_t clipPacket = 0;
+        uint32_t clipOffset = 0;
     };
+    struct ClipSource { uint64_t packet = 0; uint32_t offset = 0; };
+    ClipSource m_clipSource[2]; // the last SCISSOR_1 / SCISSOR_2 write (packet 0 = not in a packet that can be held)
     OverlayRule m_overlayRule = nullptr;
     VertexSource m_vtxSource[kMaxVerts];
     const uint8_t *m_packetData = nullptr; // the packet being read when it may be held, else null

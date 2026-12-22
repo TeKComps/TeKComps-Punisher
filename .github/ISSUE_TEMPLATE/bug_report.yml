@@ -60,7 +60,7 @@ body:
     id: version
     attributes:
       label: TeKComps Punisher version
-      placeholder: v1.0.7
+      placeholder: v1.0.12
     validations:
       required: true
   - type: input

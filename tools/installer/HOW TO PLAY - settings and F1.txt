@@ -22,7 +22,7 @@ Reports that skip these steps, or that come from a patched or downloaded disc im
 - Pages: Display, Performance, Graphics, Controls, Audio, Gameplay, Achievements, About.
 - Every setting has a line under it that says what it does.
 - A change is saved right away, and most settings work right away (since v1.0.11 also Window / Borderless, Monitor,
-  VSync, Game clock and Achievement sound). If "restart to apply" shows next to one, an amber "Restart now" button
+  VSync, Game clock and Achievement sound; with Picture path on Direct, VSync changes at the next start). If "restart to apply" shows next to one, an amber "Restart now" button
   shows at the bottom of F1: it asks first (anything since your last save is lost), then the game starts again with
   the new setting. Or close the game and start it again yourself.
 - The same settings are also in a window before the game starts: start TeKComps Punisher.exe with --settings.
@@ -73,8 +73,9 @@ picked). It sets the graphics settings that work best on that kind of card:
   to bring over your saves, settings, achievements, screenshots, game files and HD textures, and builds from them (no
   disc image needed). Or unzip it over the old folder. See README.md, "Updating".
   The HD textures aren't made again when the new version makes them the same way; a pack that is missing pictures is
-  made again. (v1.0.11 makes about 600 HD pictures from better matches, so the HD textures are made once more after
-  updating to it: 10 to 20 minutes on a fast graphics card, up to an hour on others.) A failed update (no internet, not enough space, a closed window) keeps your old version playable.
+  made again. Updating from v1.0.11 to v1.0.12 keeps your HD textures and looks through them once for pictures with
+  stray dots. (Coming from an older version, the HD textures are made once more: 10 to 20 minutes on a fast graphics
+  card, up to an hour on others.) A failed update (no internet, not enough space, a closed window) keeps your old version playable.
 - Holding Shift while starting builds the game again from your disc image, and makes the HD textures again too.
 
 

@@ -11,6 +11,7 @@
 namespace ps2_stubs
 {
     bool tekCardFileExists(int32_t port, const char *relative); // TeKComps v1.0.11 (item 24)
+    void tekCardRepair(int32_t port, const char *folder, uintmax_t slotSize, int slots, const char *icon, uintmax_t iconSize); // v1.0.12 item 2
 
 
     struct MemoryCardDebugOpenFile

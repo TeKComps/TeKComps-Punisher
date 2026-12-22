@@ -936,7 +936,7 @@ namespace
         }
 
         // A+D writes of BITBLTBUF / TRXPOS / TRXREG, kept for local-to-host reads
-        void scanTransferRegs(const uint8_t *p, uint32_t bytes)
+        void scanTransferRegs(uint8_t *p, uint32_t bytes)
         {
             uint32_t off = 0u;
             while (off + 16u <= bytes)
@@ -950,18 +950,41 @@ namespace
                 uint32_t nreg = static_cast<uint32_t>((lo >> 60) & 0xFu);
                 if (nreg == 0u)
                     nreg = 16u;
+                if ((lo >> 46) & 1u)
+                    m_prim = static_cast<uint32_t>((lo >> 47) & 0x7FFu);
                 if (flg == 0u) // PACKED
                 {
+                    if (nreg == 5u && (hi & 0xFFFFFu) == 0x53531u) // RGBAQ UV XYZ2 UV XYZ2
+                        for (uint32_t l = 0; l < nloop && off + (l + 1u) * 80u <= bytes; ++l)
+                            pictureEdge(p + off + l * 80u, bytes);
                     for (uint32_t l = 0; l < nloop && off + 16u <= bytes; ++l)
                         for (uint32_t r = 0; r < nreg && off + 16u <= bytes; ++r, off += 16u)
                         {
-                            if (((hi >> (r * 4u)) & 0xFu) != 0xEu)
+                            const uint32_t desc = static_cast<uint32_t>((hi >> (r * 4u)) & 0xFu);
+                            if (desc == 4u || desc == 5u)
+                                m_scanDrew = true;
+                            if (desc == 0u)
+                            {
+                                std::memcpy(&m_prim, p + off, 4);
+                                m_prim &= 0x7FFu;
+                            }
+                            if (desc == 6u)
+                                std::memcpy(&m_tex0, p + off, 8);
+                            if (desc == 8u)
+                                std::memcpy(&m_clamp1, p + off, 8);
+                            if (desc != 0xEu)
                                 continue;
                             uint64_t value, addr;
                             std::memcpy(&value, p + off, 8);
                             std::memcpy(&addr, p + off + 8, 8);
                             switch (addr & 0xFFu)
                             {
+                            case 0x04:
+                            case 0x05: m_scanDrew = true; break;
+                            case 0x08: m_clamp1 = value; break;
+                            case 0x00: m_prim = static_cast<uint32_t>(value & 0x7FFu); break;
+                            case 0x06: m_tex0 = value; break;
+                            case 0x14: m_tex1 = value; break;
                             case 0x50: m_bitbltbuf = value; break;
                             case 0x51: m_trxpos = value; break;
                             case 0x52: m_trxreg = value; break;
@@ -972,10 +995,135 @@ namespace
                 else if (flg == 1u) // REGLIST: 64-bit values, padded to a qword
                 {
                     const uint64_t words = static_cast<uint64_t>(nloop) * nreg;
+                    for (uint32_t r = 0; r < nreg && nloop; ++r)
+                    {
+                        const uint32_t desc = static_cast<uint32_t>((hi >> (r * 4u)) & 0xFu);
+                        if (desc == 4u || desc == 5u)
+                            m_scanDrew = true;
+                        else if (desc == 8u && off + (static_cast<uint64_t>(nloop - 1u) * nreg + r + 1u) * 8u <= bytes)
+                            std::memcpy(&m_clamp1, p + off + (static_cast<uint64_t>(nloop - 1u) * nreg + r) * 8u, 8);
+                    }
                     off += static_cast<uint32_t>(((words + 1u) / 2u) * 16u);
                 }
                 else // IMAGE
                     off += nloop * 16u;
+            }
+        }
+
+        // v1.0.12 item 1 (GitHub #5): thin vertical lines every 128 pixels in the movies. Bink draws a movie frame as
+        // 128-wide tiles (TEX0 128 x 512, 32-bit, one sprite each, linear filter) with the texture set to REPEAT. At the
+        // PS2's own size every sample is a texel's middle; drawn larger, the last column of a tile is mixed with the
+        // tile's opposite edge. For such a tile the texture is clamped to the uploaded picture, and the game's own CLAMP_1
+        // is put back right after the tile's sprite. TEK_MOVIE_CLAMP=0: as before.
+        static bool movieTileSetup(const uint8_t *p, uint32_t bytes)
+        {
+            if (bytes != 96u) // GIFtag (4 x A+D): TEXFLUSH, TEX0_1, TEX1_1, MIPTBP1_1, then an empty tag
+                return false;
+            uint64_t q[12];
+            std::memcpy(q, p, sizeof(q));
+            return (q[0] & 0x7FFFu) == 4u && (q[1] & 0xFu) == 0xEu && q[3] == 0x3Fu && q[5] == 0x06u && q[7] == 0x14u && q[9] == 0x34u &&
+                   ((q[4] >> 14) & 0x3Fu) == 2u && ((q[4] >> 20) & 0x3Fu) == 0u && // TBW 128, PSMCT32
+                   ((q[4] >> 26) & 0xFu) == 7u && ((q[4] >> 30) & 0xFu) == 9u;     // 128 x 512
+        }
+
+        void submitClamp(uint8_t path, uint64_t value)
+        {
+            alignas(16) uint64_t packet[4] = {1ull | (1ull << 15) | (1ull << 60), 0xEull, value, 0x08ull};
+            char error[256] = {};
+            if (!m_api.submit(m_bridge, path ? path : 1u, reinterpret_cast<const uint8_t *>(packet), 32u, error, sizeof(error)) && logOn())
+                std::fprintf(stderr, "[pcsx2gs] submit failed: %s\n", error);
+        }
+
+        // before a packet goes to PCSX2 (after scanTransferRegs read it)
+        void movieClampBefore(uint8_t path, const uint8_t *p, uint32_t bytes)
+        {
+            static const bool on = [] { const char *e = std::getenv("TEK_MOVIE_CLAMP"); return !(e && *e == '0'); }();
+            const uint32_t w = static_cast<uint32_t>(m_trxreg & 0xFFFu), h = static_cast<uint32_t>((m_trxreg >> 32) & 0xFFFu);
+            if (!on || !movieTileSetup(p, bytes) || w != 128u || h < 16u || h > 512u)
+                return;
+            // REGION_CLAMP both ways: 0..127, 0..h-1
+            submitClamp(path, 2ull | (2ull << 2) | (127ull << 14) | (static_cast<uint64_t>(h - 1u) << 34));
+            m_movieClamped = true;
+            if (!m_movieClampSaid)
+            {
+                m_movieClampSaid = true;
+                std::fprintf(stderr, "[pcsx2gs] movie tiles (128 x %u): edges clamped (no lines between them)\n", h);
+            }
+        }
+
+        // after it: the tile's sprite was drawn, the game's own setting goes back
+        void movieClampAfter(uint8_t path)
+        {
+            if (m_movieClamped && m_scanDrew)
+            {
+                submitClamp(path, m_clamp1);
+                m_movieClamped = false;
+            }
+        }
+
+        // v1.0.12 item 6 (GitHub #5): a thin line at the right edge of the round crosshair. The game keeps each smoothed 2-D
+        // picture in the top left corner of a larger texture (the crosshair: 28 x 28 in 32 x 32) and draws it as one
+        // sprite (RGBAQ UV XYZ2 UV XYZ2). At the PS2's own size every sample is a texel's middle; drawn
+        // larger, the last samples are mixed with the unused column (and row) after the picture. The picture's end moves
+        // half a texel in: the last sample is then the last texel. Not the clamp setting (movieClampBefore): that is part
+        // of how PCSX2 names a texture for the HD replacements. TEK_HUD_EDGE=0: as before.
+        // p: one sprite's five registers (80 bytes), bytes: its whole packet (for the log)
+        void pictureEdge(uint8_t *p, uint32_t bytes)
+        {
+            static const char *edge = std::getenv("TEK_HUD_EDGE");
+            static const uint32_t fixed = edge && *edge ? static_cast<uint32_t>(std::atoi(edge)) & 63u : 8u;
+            static const bool sweep = edge && *edge == 's'; // test: "s" steps 0, 4, 8 ... 60 (1/16 texel), 1.5 s each
+            uint32_t in = fixed;
+            if (sweep)
+            {
+                static const auto start = std::chrono::steady_clock::now();
+                in = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() / 1500 % 16) * 4u;
+                static uint32_t last = 99u;
+                if (in != last)
+                    std::fprintf(stderr, "[edgesweep] %u\n", last = in);
+            }
+            if (in == 0u || (m_prim & 0x317u) != 0x116u) // a sprite, textured, UV, context 1
+                return;
+            static const bool look = std::getenv("TEK_HUD_EDGE_LOG") != nullptr;
+            static const bool roundSprite = [] { const char *e = std::getenv("RRV_PCSX2_GS_FULL_ROUND_SPRITE"); return e && *e == '2'; }();
+            uint32_t end[2];
+            std::memcpy(end, p + 48u, 8);
+            if (look && end[0] == 448u && end[1] == 448u)
+            {
+                static uint32_t n = 0;
+                if (n++ % 120u == 0u)
+                    std::fprintf(stderr, "[edgelook] draw %u packet %u bytes tex0 %llx tex1 %llx\n", n, bytes,
+                                 static_cast<unsigned long long>(m_tex0), static_cast<unsigned long long>(m_tex1));
+            }
+            if ((m_tex1 & 0x20u) == 0u) // MMAG: smoothed
+                return;
+            const uint32_t size[2] = {16u << ((m_tex0 >> 26) & 0xFu), 16u << ((m_tex0 >> 30) & 0xFu)};
+            if (size[0] > 4096u || size[1] > 4096u) // over 256 texels: a copy of the whole screen, not a HUD picture
+                return;
+            for (uint32_t i = 0; i < 2u; ++i) // U, V
+            {
+                uint32_t from, to;
+                std::memcpy(&from, p + 16u + i * 4u, 4);
+                std::memcpy(&to, p + 48u + i * 4u, 4);
+                if (from != 0u || to < 32u || (to & 15u) != 0u || to >= size[i]) // the whole texture: CLAMP already ends it there
+                    continue;
+                // RoundSprite 2 (prepareEnvironment) already takes these 8 off a picture drawn at about its own size or
+                // larger: twice would lose a whole texel. In widescreen the HUD is squeezed sideways, PCSX2's test fails
+                // for U only, and that is where the line was.
+                uint16_t p0, p1;
+                std::memcpy(&p0, p + 32u + i * 4u, 2);
+                std::memcpy(&p1, p + 64u + i * 4u, 2);
+                const int limit = static_cast<int>(p1) - static_cast<int>(p0) + 32; // PCSX2 does it up to this length
+                if (roundSprite && !sweep && static_cast<int>(to) <= limit)
+                    continue;
+                uint32_t cut = in;
+                if (const uint32_t over = static_cast<uint32_t>(static_cast<int>(to) - limit); roundSprite && !sweep && over <= in)
+                    cut = over <= in / 2u ? over : over - 1u; // just past it: ours must not bring it back under for a second 8
+                static int said = 0;
+                if (said < 24 && ++said)
+                    std::fprintf(stderr, "[pcsx2gs] 2-D picture edge: %c end %u of %u (1/16 texel), %u in\n", "UV"[i], to, size[i], cut);
+                to -= cut;
+                std::memcpy(p + 48u + i * 4u, &to, 4);
             }
         }
 
@@ -1020,7 +1168,9 @@ namespace
                         break;
                     const uint8_t *seg = base + off;
                     off += len;
-                    scanTransferRegs(seg, len);
+                    m_scanDrew = false;
+                    scanTransferRegs(job.data.data() + (seg - base), len);
+                    movieClampBefore(segPath, seg, len);
                     if ((reinterpret_cast<uintptr_t>(seg) & 15u) != 0u)
                     {
                         m_stage.resize(len + 16u);
@@ -1031,6 +1181,7 @@ namespace
                     tek_framelog::Timer t("pcsx2-gif", 2.0, static_cast<int64_t>(len));
                     if (!m_api.submit(m_bridge, segPath, seg, len, error, sizeof(error)) && logOn())
                         std::fprintf(stderr, "[pcsx2gs] submit failed: %s\n", error);
+                    movieClampAfter(segPath);
                 }
                 break;
             }
@@ -1524,6 +1675,10 @@ namespace
         std::vector<std::vector<uint8_t>> m_freeBuffers; // batch buffers to reuse (under m_mutex)
         uint64_t m_seq = 0u, m_fieldIndex = 0u;
         uint64_t m_bitbltbuf = 0u, m_trxpos = 0u, m_trxreg = 0u;
+        uint64_t m_clamp1 = 0; // the game's CLAMP_1 (v1.0.12 item 1)
+        uint32_t m_prim = 0; // the last PRIM (pictureEdge)
+        uint64_t m_tex0 = 0, m_tex1 = 0; // the last TEX0_1 / TEX1_1 written (pictureEdge)
+        bool m_scanDrew = false, m_movieClamped = false, m_movieClampSaid = false;
         std::vector<uint8_t> m_stage;
         bool m_direct = false;          // PCSX2 presents into the child window (tek_direct_present.h)
         std::atomic<bool> m_aspectSet{false};

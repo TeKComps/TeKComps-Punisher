@@ -284,7 +284,20 @@ namespace ps2_host_settings
         void fillSwitch(const char *name, const std::string &value)
         {
             if (environmentSet(name))
+            {
+                // v1.0.12 item 3: Safe mode set this switch first; keep the file's own value as TEK_SAVED_<name> so F1
+                // shows the player's saved setting (not Safe mode's) and a change there no longer looks lost.
+                if (environmentSet("TEK_SAFE_MODE_ON"))
+                {
+                    const std::string saved = std::string("TEK_SAVED_") + name;
+#if defined(_WIN32)
+                    _putenv_s(saved.c_str(), value.c_str());
+#else
+                    setenv(saved.c_str(), value.c_str(), 1);
+#endif
+                }
                 return;
+            }
 #if defined(_WIN32)
             _putenv_s(name, value.c_str());
 #else
@@ -564,6 +577,8 @@ namespace ps2_host_settings
                 reader.boolean("graphics.hd_textures", hdTextures);
                 if (!hdTextures)
                     fillSwitch("TEK_HD_TEXTURES", "0");
+                else if (environmentSet("TEK_SAFE_MODE_ON"))
+                    fillSwitch("TEK_HD_TEXTURES", "1"); // F1 shows the saved setting, not Safe mode's Off (v1.0.12)
                 // [graphics] hd_level_textures: the 4,588 level textures too. On by default since Dec 7 night (TeK fix 1):
                 // the GPU-ready BC7 pack (textures-hd-bc7\) keeps the input lag near 70 ms
                 bool hdLevel = true;
@@ -961,6 +976,27 @@ namespace ps2_host_settings
             live.volume = g_settings.volume;
             if (g_settings.stretch)
                 live.stretch = true;
+        }
+
+        // v1.0.12 item 6 (GitHub #5, screen tearing): with [graphics] present = "direct" PCSX2 shows the picture itself and
+        // its own vsync is off unless this switch is set. Nothing set it, so the player's vsync = true did nothing there.
+        // Its own second wait per picture stays off (our clock already spaces the pictures): once the renderer fell behind,
+        // it kept a queue and the pictures came 10 to 28 ms late for 10 to 20 s (Chop Shop, 144 Hz); without it under 1 ms.
+        // Not with Vulkan: there the same switch puts the wait for the next picture on PCSX2's drawing thread (bridge.cpp).
+        const char *renderer = std::getenv("TEK_PCSX2_RENDERER");
+        if (!environmentSet("RRV_PCSX2_GS_PRESENT_PACING") && !(renderer && std::string(renderer) == "vulkan"))
+#if defined(_WIN32)
+            _putenv_s("RRV_PCSX2_GS_PRESENT_PACING", "0");
+#else
+            setenv("RRV_PCSX2_GS_PRESENT_PACING", "0", 1);
+#endif
+        if (!environmentSet("RRV_PCSX2_GS_VSYNC"))
+        {
+#if defined(_WIN32)
+            _putenv_s("RRV_PCSX2_GS_VSYNC", g_settings.vsync ? "1" : "0");
+#else
+            setenv("RRV_PCSX2_GS_VSYNC", g_settings.vsync ? "1" : "0", 1);
+#endif
         }
 
         const Settings &s = g_settings;

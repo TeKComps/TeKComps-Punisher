@@ -1,7 +1,7 @@
 # TeKComps (Dec 10, 2026, v1.0.8): check a finished HD pack against the original textures it replaces.
 # Every HD picture whose name is also in -Originals is shrunk and compared (hd-compare.ps1). Prints how many are
 # right / wrong and writes every result to -Report (CSV, worst first). The pack may hold PNGs or BC7 .dds files
-# (the .dds are turned back into PNGs with texconv first).
+# (the .dds are turned back into PNGs with texconv first). v1.0.12: a picture full of wrong dots or blocks shows as 500.
 #   .\check-hd-pack.ps1 -Originals <folder of 1x PNGs> -Pack <...\SLUS-20864\replacements> [-Texconv texconv.exe]
 #   make the originals with:  python disc-textures.py <disc folder> level-recipe.tsv <folder>
 param([Parameter(Mandatory)][string]$Originals, [Parameter(Mandatory)][string]$Pack, [string]$Texconv = '',
@@ -25,7 +25,7 @@ if ($dds.Count) {
 $rows = foreach ($f in $files) {
     $hd = if ($f.Extension -eq '.dds') { Join-Path $Work ($f.BaseName + '.png') } else { $f.FullName }
     if (-not (Test-Path $hd)) { [pscustomobject]@{ name = $f.Name; diff = -1 }; continue }
-    [pscustomobject]@{ name = $f.Name; diff = [Math]::Round((Compare-HdPicture $orig[$f.BaseName] $hd), 1) }
+    [pscustomobject]@{ name = $f.Name; diff = [Math]::Round((Compare-HdPicture $orig[$f.BaseName] $hd -Specks), 1) }
 }
 $rows = @($rows | Sort-Object diff -Descending)
 $rows | Export-Csv -NoTypeInformation -Path $Report

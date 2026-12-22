@@ -70,6 +70,13 @@ credits and share your source too.
 [The settings](#the-settings) · [Every setting](#every-setting) · [Keys](#default-keys) ·
 [Known issues](#known-issues) · [Reporting a bug](#reporting-a-bug) · [How it was made](#how-it-was-made) · [Building from source](#building-from-source)
 
+> **v1.0.12: hip fire, V-Sync and lines fixed.** Shots from the hip always went to the right: the pistol and shotgun
+> now spread like on the PS2, and enemies can miss again. V-Sync works with Picture path Direct. Button prompts like
+> KICK DOOR are no longer cut off in widescreen. The thin line next to the crosshair and the lines in movies are gone,
+> the game no longer stays slow after a hitch, a save folder the game calls "corrupt" is put right by itself (nothing is
+> deleted), and with Safe mode on F1 shows the resolution you saved. Colored dots in smoke on some NVIDIA cards: maybe
+> fixed, not confirmed. Tested on one PC only, with an AMD RX 9070 XT ([what's new, and what was tested](../../releases/tag/v1.0.12)).
+>
 > **v1.0.11: everything on the fix list from player reports.** The Crackhouse 3rd floor freeze, movies losing their
 > sound after the 3rd one, the save icon, Vulkan + frame generation freezes at every 4:3 / wide change, the first start
 > with frame generation (plays on now while the driver builds), about 600 HD pictures that came out wrong (your HD
@@ -125,7 +132,7 @@ credits and share your source too.
 
 1. You need: Windows 10 or 11 (64-bit) and a disc image (`.iso` or `.chd`) **made from your own** PlayStation 2
    disc of The Punisher, USA release (SLUS-20864).
-2. Download `TeKComps-Punisher-v1.0.10-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
+2. Download `TeKComps-Punisher-v1.0.12-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere you can
    write to (not Program Files).
 3. Start `TeKComps Punisher.exe` and pick your disc image. It's checked first; the Redump USA v1.01 dump is shown as
    verified, and other regions and the demo are refused with a one-line reason.
@@ -187,7 +194,7 @@ without asking for it again.
 
 ## PS2 vs TeKComps
 
-| | PlayStation 2 | TeKComps Punisher v1.0.10 |
+| | PlayStation 2 | TeKComps Punisher v1.0.12 |
 |---|---|---|
 | Picture | 640 x 448 | 2x to 8x internal resolution (3x = 1920 x 1344 by default), PCSX2's renderer on Direct3D 11 or Vulkan |
 | Frame rate | as on the console | a steady 60 frames a second, or an optional evenly spaced 30 lock |
@@ -233,10 +240,10 @@ The achievement pop-up (badge blanked for the same reason):
 
 The same rows are in the F1 menu and in the settings window. Everything is kept in `recompdata\game\settings.toml`.
 
-**These apply at the next start** (F1 shows "restart to apply" after a change): Window, Monitor, VSync, Refresh rate,
-TeK splash, Game clock, Graphics API, Picture path, Safe mode, Internal resolution, HD textures, HD level textures,
+**These apply at the next start** (F1 shows "restart to apply" after a change): Refresh rate,
+TeK splash, Graphics API, Picture path, Safe mode, Internal resolution, HD textures, HD level textures,
 Picture output, FSR 4 upscaling, Frame generation, Skip the intro movie and Unlock all bonus content. **Everything
-else works right away**, since v1.0.10 also Mouse look and Keyboard plays as. What each graphics setting can break
+else works right away**, since v1.0.11 also Window, Monitor, Game clock and VSync (with Picture path Direct, VSync waits for the next start). What each graphics setting can break
 and how to fix it: the [v1.0.10 release notes](../../releases/tag/v1.0.10).
 
 | Page | Setting | What it does | Default |
@@ -316,13 +323,16 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
 
 ## Known issues
 
-- **Still open in v1.0.11:** HD textures start off on NVIDIA until a player confirms the new HD step fills in every
+- **Still open in v1.0.12:** Colored dots in smoke on some NVIDIA cards: maybe fixed in v1.0.12, not confirmed (reported on an RTX 4080, never seen on
+  my AMD card, [#5](../../issues/5)). Setup now looks for HD textures that came out with wrong dots and makes them again or
+  leaves them out. Still see dots? Turn F1 > Graphics > HD textures off, restart, and tell me if they go away. HD textures start off on NVIDIA until a player confirms the new HD step fills in every
   picture (below). "IOP module arena exhausted" lines in the log on an RTX 3070 (not seen on AMD; the cause isn't
   known yet). A short hitch the first time some effects show can still happen (much shorter now). DualSense (PS5)
   controller vibration doesn't work yet. Not tested with a real controller: the new button mapping and stick range.
 - **Not bugs (the original game does the same):** with two pistols the HUD shows two ammo numbers, one per gun (R1
   fires the right one, L1 / keyboard G the left one; any d-pad direction or keyboard 1 to 4 switches to both pistols).
   The pump shotgun's range is 15 (the pistol's 50), the same as the PS2 game's memory.
+- **Fixed in v1.0.12:** see the [release notes](../../releases/tag/v1.0.12).
 - **Fixed in v1.0.11:** see the [release notes](../../releases/tag/v1.0.11).
 - **Fixed in v1.0.10:**
   - **Black shapes on the road** (the street at the start of the first mission, and about 260 other textures) with
@@ -367,12 +377,10 @@ self-playing test with a result file) is `BENCHMARK.bat` in `recompdata\game\`.
   hint shows). **After a crash** the next start offers **Safe mode** (Direct3D 11, 2x, no HD, no extra effects; for
   that start only; or turn it on yourself in F1 > Graphics), and the crash leaves `crash-<date-time>.dmp` and `.txt` in `recompdata\logs` for the report. Every game log
   starts with a **PC check** (graphics cards, driver, screens, CPU, memory, disk, overlays, plain warnings). The
-  ready-made shaders are only used on the card and driver they were made on; **FSR 4, frame generation and Anti-Lag 2
+  ready-made Direct3D 11 shaders are used on every card (since v1.0.11); **FSR 4, frame generation and Anti-Lag 2
   are AMD-only** (F1 greys them out on other cards and says why).
-- **A short hitch at the start of the first mission:** while Frank walks down the street and the truck drives by (a
-  cutscene, before you have control), the picture drops to about 42-55 fps for a couple of seconds: three pauses of
-  about a quarter of a second while the game loads the rest of the level. Gameplay after it is a steady 60. It's in
-  every version so far and isn't caused by the HD textures; a fix is planned.
+- **The short hitch at the start of the first mission** (while Frank walks down the street and the truck drives by) is
+  much smaller since v1.0.11: the longest pause was about 0.06 s on my PC (it was about 0.25 s).
 - **New in v1.0.5:** your PC gets the same HD look as the developer's: PC key pictures instead of PlayStation buttons,
   HD fonts, HD level textures (about 3,720 of them) and the HD intro, all made from your own disc during setup.
   **Esc** no longer closes the game (it's Back). **The intro always plays** to the end (before, a load hiccup could
@@ -492,7 +500,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 3. The recompiler: `powershell -ExecutionPolicy Bypass -File tools\installer\build-recomp.ps1 -Out <build folder>`
 4. The SDK the player's PC builds against: `python -I tools\installer\make_sdk.py . PS2Recomp\out\win-release <sdk folder>`
 5. The launcher: `powershell -ExecutionPolicy Bypass -File tools\launcher\build-launcher.ps1`
-6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.3 --sdk <sdk folder>
+6. The zips: `python -I tools\installer\make_package.py --src . --out <new folder> --version 1.0.12 --sdk <sdk folder>
    --recomp-exe <build folder>\ps2xRecomp\ps2_recomp.exe --launcher "tools\launcher\out\TeKComps Punisher.exe"
    --engine-files <folder> --python-zip <python-3.15.2-embed-amd64.zip>`. `--engine-files` is a folder with the
    prebuilt parts listed in `tools\rebuild\engine-files.sha256` (PCSX2 GS bridge, FSR DLLs, FFmpeg): the `engine\`
@@ -500,7 +508,7 @@ it's made on the player's PC from their disc by the setup in the release zip. To
 7. Check it: `python -I tools\installer\release_check.py <new folder>`
 
 To build the game itself straight from your disc image without the release zip, see `tools\rebuild\README.md`.
-These steps are how v1.0.0 to v1.0.10 were made; building from a fresh clone on another PC hasn't been tested yet.
+These steps are how v1.0.0 to v1.0.12 were made; building from a fresh clone on another PC hasn't been tested yet.
 
 ## Credits and license
 

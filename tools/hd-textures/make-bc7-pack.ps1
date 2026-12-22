@@ -11,6 +11,8 @@
 # v1.0.11 (Dec 15, 2026): texconv runs as -Parts copies at once (low priority), each on its share of the list (it went
 # through the list one picture at a time, the graphics card waiting while each PNG was read); the BC7 check compares 4
 # pictures at once (hd-compare.ps1 DiffMany). -Progress prints "##progress <done> <total> bc7 <text>" lines for setup.py.
+# v1.0.12 (Dec 21, 2026): the BC7 check also looks for wrong dots and 4x4 blocks at full size (hd-compare.ps1 -Specks);
+# the BC7 files are unpacked 300 at a time straight to pixels (not all at once to PNG: that took most of the check).
 param([Parameter(Mandatory)][string]$In, [Parameter(Mandatory)][string]$Out, [string]$Texconv = '', [string]$KeepPngFrom = '',
       [int]$Parts = 3, [switch]$Progress)
 $ErrorActionPreference = 'Stop'
@@ -73,32 +75,25 @@ $made = @(Get-ChildItem -LiteralPath $dst -Filter *.dds).Count
 # game reads PNG replacements too: right by definition, just bigger). The smaller mip levels are not checked.
 . (Join-Path $PSScriptRoot 'hd-compare.ps1')
 $chk = Join-Path $env:TEMP 'tek-bc7-check'
-if (Test-Path -LiteralPath $chk) { Remove-Item -LiteralPath $chk -Recurse -Force }
-New-Item -ItemType Directory -Force $chk | Out-Null
 $t1 = Get-Date
 $ddsList = Join-Path $env:TEMP 'tek-bc7-dds-list.txt'
-[IO.File]::WriteAllLines($ddsList, @($bc | ForEach-Object { Join-Path $dst ([IO.Path]::GetFileNameWithoutExtension($_) + '.dds') } | Where-Object { Test-Path -LiteralPath $_ }))
-$ErrorActionPreference = 'Continue'
-& $Texconv -nologo -y -ft png -f R8G8B8A8_UNORM -o $chk -flist $ddsList 2>&1 | Out-Null
-$ErrorActionPreference = 'Stop'
-function Get-Bc7Diff([string]$p) {   # BC7 against its own PNG: a few points off at most when right
-    $name = [IO.Path]::GetFileNameWithoutExtension($p)
-    $dds = Join-Path $dst "$name.dds"; $back = Join-Path $chk "$name.png"
-    if ((Test-Path -LiteralPath $dds) -and (Test-Path -LiteralPath $back)) { try { Compare-HdPicture $p $back } catch { 999 } } else { 999 }
-}
-# all pairs at once, 4 at a time (DiffMany), in parts of 100 for the progress line; a pair without its BC7 file = 999
+# BC7 against its own PNG: a few points off at most when right; a pair without its BC7 file = 999, wrong dots = 500
 function Get-Bc7Diffs([string[]]$Pngs, [string]$Text) {
     $r = New-Object double[] $Pngs.Count
-    for ($i = 0; $i -lt $Pngs.Count; $i += 100) {
-        $part = @($Pngs[$i..([Math]::Min($Pngs.Count, $i + 100) - 1)])
-        $back = @($part | ForEach-Object { Join-Path $chk ([IO.Path]::GetFileNameWithoutExtension($_) + '.png') })
-        $d = Compare-HdPictures $part $back
-        for ($j = 0; $j -lt $part.Count; $j++) {
-            $dds = Join-Path $dst ([IO.Path]::GetFileNameWithoutExtension($part[$j]) + '.dds')
-            $r[$i + $j] = if (Test-Path -LiteralPath $dds) { $d[$j] } else { 999 }
-        }
-        Write-TekProgress ($i + $part.Count) $Pngs.Count 'bc7check' $Text
+    for ($i = 0; $i -lt $Pngs.Count; $i += 300) {
+        $part = @($Pngs[$i..([Math]::Min($Pngs.Count, $i + 300) - 1)])
+        if (Test-Path -LiteralPath $chk) { Remove-Item -LiteralPath $chk -Recurse -Force }
+        New-Item -ItemType Directory -Force $chk | Out-Null
+        $names = @($part | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.dds' })
+        [IO.File]::WriteAllLines($ddsList, [string[]]@($names | ForEach-Object { Join-Path $dst $_ } | Where-Object { Test-Path -LiteralPath $_ }))
+        $ErrorActionPreference = 'Continue'
+        & $Texconv -nologo -y -m 1 -f R8G8B8A8_UNORM -o $chk -flist $ddsList 2>&1 | Out-Null
+        $ErrorActionPreference = 'Stop'
+        $d = Compare-HdPictures $part ([string[]]@($names | ForEach-Object { Join-Path $chk $_ })) -Specks
+        [Array]::Copy($d, 0, $r, $i, $part.Count)
+        if ($Text) { Write-TekProgress ($i + $part.Count) $Pngs.Count 'bc7check' $Text }
     }
+    if (Test-Path -LiteralPath $chk) { Remove-Item -LiteralPath $chk -Recurse -Force }
     ,$r
 }
 $right = 0; $asPng = @(); $redo = @()
@@ -111,11 +106,10 @@ if ($redo.Count) {
     [IO.File]::WriteAllLines($list, $redo)
     $ErrorActionPreference = 'Continue'
     & $Texconv -nologo -y -nogpu --ignore-srgb -f BC7_UNORM -m 0 -o $dst -flist $list 2>&1 | Out-Null
-    [IO.File]::WriteAllLines($ddsList, @($redo | ForEach-Object { Join-Path $dst ([IO.Path]::GetFileNameWithoutExtension($_) + '.dds') } | Where-Object { Test-Path -LiteralPath $_ }))
-    & $Texconv -nologo -y -ft png -f R8G8B8A8_UNORM -o $chk -flist $ddsList 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
-    foreach ($p in $redo) {
-        $diff = Get-Bc7Diff $p
+    $again = Get-Bc7Diffs ([string[]]$redo) ''
+    for ($i = 0; $i -lt $redo.Count; $i++) {
+        $p = $redo[$i]; $diff = $again[$i]
         if ($diff -le 12) { $cpuFixed++; continue }
         $name = [IO.Path]::GetFileNameWithoutExtension($p)
         Remove-Item -LiteralPath (Join-Path $dst "$name.dds") -Force -ErrorAction SilentlyContinue
@@ -123,7 +117,6 @@ if ($redo.Count) {
         $asPng += "$name ($([math]::Round($diff, 1)))"
     }
 }
-Remove-Item -LiteralPath $chk -Recurse -Force
 Remove-Item -LiteralPath $ddsList -Force -ErrorAction SilentlyContinue
 "BC7 check: $right of $($bc.Count) right; $cpuFixed made again on the processor; $($asPng.Count) still wrong, kept as PNG instead ($([math]::Round(((Get-Date) - $t1).TotalSeconds)) s)"
 $asPng | Select-Object -First 10 | ForEach-Object { "  kept as PNG: $_" }

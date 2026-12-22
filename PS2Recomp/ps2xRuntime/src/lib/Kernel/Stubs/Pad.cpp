@@ -1,3 +1,4 @@
+#include "runtime/tek_autoplay.h"
 #include <utility>
 #include <vector>
 #include <string>
@@ -537,6 +538,15 @@ namespace ps2_stubs
             }
 
             applyPadScript(state, ps2_pad_layout::padIndex(port, slot));
+            // TEST ONLY (TEK_AUTOPLAY=1): the test player's pad, in place of the script while it is in a level
+            if (const uint64_t auto_ = tek_autoplay::g_pad.load(); (auto_ >> 63) && ps2_pad_layout::padIndex(port, slot) == 0)
+            {
+                state.buttons = static_cast<uint16_t>(~(auto_ >> 32) & 0xFFFFu);
+                state.rx = static_cast<uint8_t>(auto_ >> 24);
+                state.ry = static_cast<uint8_t>(auto_ >> 16);
+                state.lx = static_cast<uint8_t>(auto_ >> 8);
+                state.ly = static_cast<uint8_t>(auto_);
+            }
             if (ps2_pad_layout::padIndex(port, slot) == 0)
                 tek_brand::notePadButtons(state.buttons); // TeKComps: Press Start hides the title tag
             snapshotsAt(runtime);

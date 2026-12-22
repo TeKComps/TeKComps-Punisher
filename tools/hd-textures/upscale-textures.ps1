@@ -24,6 +24,8 @@
 # v1.0.11 (later, Dec 15): -Threads goes to Real-ESRGAN's -j (load:graphics card:save; its own default 1:2:2 saves
 # with 2 threads, likely the slow part); -Progress prints "##progress <done> <total> tex <text>" lines that setup.py
 # shows with the time left (written straight to the console: two callers below drop Invoke-Upscale's output).
+# v1.0.12 (Dec 21, 2026): the check also looks for single wrong pixels at full size (hd-compare.ps1 -Specks: an NVIDIA
+# player's smoke very likely full of bright dots, which the small-size check averages away), 4 pictures at once.
 param(
     [Parameter(Mandatory)] [string]$Dumps,      # ...\SLUS-20864\dumps
     [Parameter(Mandatory)] [string]$Out,        # where the HD PNGs go (e.g. a staging folder, then copy to replacements)
@@ -97,14 +99,12 @@ function Invoke-Upscale([string]$In, [string]$Up, [string]$Net, [int]$Count, [in
     }
     "Real-ESRGAN ($Net): $(@(Get-ChildItem -LiteralPath $Up -Filter *.png -File).Count) of $Count in $([int]((Get-Date) - $t0).TotalSeconds) s"
 }
-# the HD pictures that don't show the same thing as their original (or are missing / unreadable)
+# the HD pictures that don't show the same thing as their original, are full of wrong dots, or are missing / unreadable
 function Get-Wrong([object[]]$Files, [string]$Up) {
-    foreach ($f in $Files) {
-        $u = Join-Path $Up $f.Name
-        if (!(Test-Path $u)) { $f; continue }
-        $d = try { Compare-HdPicture $f.FullName $u } catch { 999 }
-        if ($d -gt $Limit) { $f }
-    }
+    if (-not $Files.Count) { return }
+    $d = Compare-HdPictures ([string[]]@($Files | ForEach-Object { $_.FullName })) `
+        ([string[]]@($Files | ForEach-Object { Join-Path $Up $_.Name })) -Specks
+    for ($i = 0; $i -lt $Files.Count; $i++) { if ($d[$i] -gt $Limit) { $Files[$i] } }
 }
 
 if (Test-Path $Work) { Remove-Item $Work -Recurse -Force }

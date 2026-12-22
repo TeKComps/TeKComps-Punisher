@@ -172,6 +172,7 @@ def run(cmd, cwd=None, what=None, low_priority=False, env=None):
 HD_PARTS = {'tex': (0.0, 0.45), 'bc7': (0.45, 0.2), 'bc7check': (0.65, 0.15), 'intro': (0.8, 0.2)}
 HD_PARTS_NO_INTRO = {'tex': (0.0, 0.55), 'bc7': (0.55, 0.25), 'bc7check': (0.8, 0.2)}
 HD_PARTS_INTRO_ONLY = {'intro': (0.0, 1.0)}
+HD_PARTS_CHECK = {'hdcheck': (0.0, 0.7), 'tex': (0.7, 0.2), 'bc7': (0.9, 0.05), 'bc7check': (0.95, 0.05)}
 
 
 def run_live(cmd, what, low_priority=False, parts=None):
@@ -1357,6 +1358,10 @@ HD_RECIPES_BEFORE_MARKER = {'1.0.8': 'c25aeb7f8d909efd', '1.0.9': 'c25aeb7f8d909
 # (v1.0.8/9 'c25aeb7f8d909efd', v1.0.10) has the same pictures, so every one is made again once (cleaner than taking
 # 624 names out: their right pictures would then wait for hd-later, and the new ones would be missing anyway).
 HD_RECIPES_SAME_WHEN_COMPLETE = set()
+# v1.0.12 (Dec 21, 2026): the only change to the HD step is a stricter check (wrong dots and blocks, hd-compare.ps1), so
+# a pack made by v1.0.11 is kept and only looked through once (check-made-pack.ps1, about a minute): just its wrong
+# pictures are made again or taken out. If a later change makes OTHER pictures, empty this set.
+HD_RECIPES_CHECK_ONCE = {'51cfe64d1217ce54'}   # worked out from the v1.0.11 package players have
 # the 52 tiny textures (8x8 or smaller) are never made (TeK's v1.0.9 pack, Dec 14: exactly those 52 missing), + a few
 HD_PACK_MAY_MISS = 72
 
@@ -1401,7 +1406,8 @@ def hd_pack_kept(dest):
             pass
     if not made:
         return None
-    if made.get('recipe') != hd_recipe_id():
+    check = made.get('recipe') in HD_RECIPES_CHECK_ONCE
+    if made.get('recipe') != hd_recipe_id() and not check:
         if made.get('recipe') not in HD_RECIPES_SAME_WHEN_COMPLETE:
             return None
         missing = hd_level_missing(dest)
@@ -1411,7 +1417,32 @@ def hd_pack_kept(dest):
             return None
     if made.get('intro') and not os.path.exists(os.path.join(game, 'movies', 'intro.mkv')):
         return None
-    return dict(made, kept_by=VERSION)
+    return dict(made, kept_by=VERSION, check=check)
+
+
+def check_kept_hd(dest, esrgan, texconv):
+    """v1.0.12: look once through a kept HD pack for pictures full of wrong dots (check-made-pack.ps1). True when it was
+    checked. A check that could not run never stops the update: the pack stays as it is and the next update looks again."""
+    info('Looking through your HD textures once for wrong pictures (about a minute; the right ones stay as they are).')
+    try:
+        out = run_live(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                        os.path.join(ROOT, 'tools', 'scripts', 'hd', 'check-made-pack.ps1'), '-Data', dest, '-Python',
+                        sys.executable, '-RealEsrgan', esrgan, '-Texconv', texconv],
+                       what='Checking the HD textures', parts=HD_PARTS_CHECK)
+    except SetupError:
+        out = ''
+    m = re.search(r'^hd-check: (\d+) (\d+) (\d+) (\d+)', out, re.M)
+    if not m:
+        info('The HD textures could not be checked this time: they stay as they are.')
+        return False
+    n, bad, again, gone = (int(x) for x in m.groups())
+    if not bad:
+        info('All %d HD textures are right.' % n)
+    else:
+        info('%d of %d HD textures had wrong dots in them (a graphics driver problem). %s' % (bad, n, ' '.join(
+            (['%d made again.' % again] if again else []) +
+            (['%d taken out: the game shows its own texture there and tries again after you play.' % gone] if gone else []))))
+    return True
 
 
 def hd_recipe_names():
@@ -1480,6 +1511,8 @@ def make_hd(dest, full, allow_download=True, remake=False, intro=True):
                 info('Took out %d HD pictures that earlier versions made wrong (for example the black shapes on the '
                      'first mission\'s road): the game shows its own texture there until it makes the right HD '
                      'picture after you play.' % gone)
+            if kept.pop('check', False) and check_kept_hd(dest, esrgan, texconv):
+                kept['recipe'] = hd_recipe_id()   # checked: the next update of this recipe doesn't look again
             with open(hd_made_path(dest), 'w', encoding='utf-8') as f:
                 json.dump(kept, f, indent=1)
             n = sum(len(fs) for _r, _d, fs in os.walk(os.path.join(dest, 'game', 'textures-hd-bc7')))
@@ -1555,6 +1588,7 @@ def write_file_list(dest):
 IMPORT_COPY = ['disc/mc0', 'disc/mc1', 'game/settings.toml', 'game/imgui.ini', 'game/tekcomps/achievements.txt',
                'game/pcsx2-data', 'game/shadercache', 'gpu-preset.txt', 'save-backups',
                'game/textures-hd-bc7', 'game/textures-hud', 'game/textures-hd',
+               'game/hd-later-extra.txt',   # v1.0.12: the HD pictures left out so far (tried again after a play session)
                'game/movies/intro.mkv', 'game/Screenshots', 'setup/hd-tools', 'setup/toolchain/zig-cache']
 IMPORT_COPY_PREFIXES = ['game/tekcomps/pc-words', 'game/tekcomps/text-swaps', 'game/benchmark']
 IMPORT_LINK = ['disc', 'setup/toolchain', 'setup/cache']

@@ -54,7 +54,8 @@ namespace
             s_logged = hz;
             std::fprintf(stderr, "[tekcomps] vblank clock at %d Hz\n", hz);
         }
-        return (hz == 60 || hz < 30 || hz > 240) ? uint64_t{16667} : static_cast<uint64_t>(1000000 / hz);
+        const uint64_t period = (hz == 60 || hz < 30 || hz > 240) ? uint64_t{16667} : static_cast<uint64_t>(1000000 / hz);
+        return std::max(period, static_cast<uint64_t>(tek_live::values().screenMinUs.load(std::memory_order_relaxed)));
     }
     // read at first use (after settings.toml filled the switch in), not before main()
     std::chrono::microseconds vblankPeriod(uint64_t us) { return std::chrono::microseconds(us); }
@@ -541,6 +542,36 @@ void EeScheduler::catchUpWithHostClock() noexcept
         return;
     }
     m_hostClockCheckCountdown = kCheckInterval;
+
+    // test: TEK_TEST_STALL="<s>:<ms>,<s>:<ms>": the game thread stops for <ms> once, <s> seconds after its first check here
+    static const std::vector<std::pair<double, int>> s_testStalls = [] {
+        std::vector<std::pair<double, int>> stalls;
+        if (const char *e = std::getenv("TEK_TEST_STALL"))
+            for (const char *c = e; *c;)
+            {
+                double at = 0.0;
+                int ms = 0;
+                if (std::sscanf(c, "%lf:%d", &at, &ms) == 2)
+                    stalls.emplace_back(at, ms);
+                c = std::strchr(c, ',');
+                if (!c)
+                    break;
+                ++c;
+            }
+        return stalls;
+    }();
+    if (!s_testStalls.empty())
+    {
+        static const auto s_first = std::chrono::steady_clock::now();
+        static size_t s_next = 0;
+        if (s_next < s_testStalls.size() &&
+            std::chrono::steady_clock::now() - s_first >= std::chrono::duration<double>(s_testStalls[s_next].first))
+        {
+            std::fprintf(stderr, "[test] TEK_TEST_STALL: the game thread stops for %d ms\n", s_testStalls[s_next].second);
+            std::this_thread::sleep_for(std::chrono::milliseconds(s_testStalls[s_next].second));
+            ++s_next;
+        }
+    }
 
     const auto now = std::chrono::steady_clock::now();
     if (m_hostClockOrigin == std::chrono::steady_clock::time_point{})
@@ -2466,13 +2497,28 @@ void EeScheduler::processDueDeadlines()
                 if (!catchUp && now - hostDeadline > kVBlankResync)
                 {
                     static const bool log = std::getenv("VENDETTA_HOSTPROF") != nullptr;
+                    // The host-clock anchor (catchUpWithHostClock) restarts with it, at the same moment. It used to move
+                    // only when EE time itself was over 100 ms behind: after a stall that put the VBlank just past the
+                    // limit and EE time just under it, the anchor stayed up to 100 ms ahead of the new schedule for good.
+                    // Every step then ran EE time to the next VBlank, and the guest waited out the rest of each refresh in
+                    // the pace hold: The Punisher fell to 8 pictures a second until the next long stall (v1.0.12, item 5).
+                    // TEK_CLOCK_REANCHOR=0 = the old way.
+                    static const bool reanchor = [] { const char *e = std::getenv("TEK_CLOCK_REANCHOR"); return !(e && *e == '0'); }();
                     if (log)
                     {
-                        std::fprintf(stderr, "[vblank] %lld ms behind real time at tick %llu: the schedule restarts from now\n",
+                        const double ahead = m_hostClockOrigin == std::chrono::steady_clock::time_point{} ? 0.0 :
+                            std::chrono::duration<double, std::milli>(now - m_hostClockOrigin).count() -
+                            (static_cast<double>(scheduled.deadlineCycle) - static_cast<double>(m_hostClockOriginCycle)) * 1000.0 / static_cast<double>(kEeClockHz);
+                        std::fprintf(stderr, "[vblank] %lld ms behind real time at tick %llu: the schedule restarts from now (clock anchor %.1f ms ahead of it%s)\n",
                                      static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - hostDeadline).count()),
-                                     static_cast<unsigned long long>(m_vsyncTick));
+                                     static_cast<unsigned long long>(m_vsyncTick), ahead, reanchor ? ", restarted too" : "");
                     }
                     hostDeadline = now;
+                    if (reanchor)
+                    {
+                        m_hostClockOrigin = now;
+                        m_hostClockOriginCycle = scheduled.deadlineCycle;
+                    }
                 }
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                               hostDeadline + kVBlankDuration,

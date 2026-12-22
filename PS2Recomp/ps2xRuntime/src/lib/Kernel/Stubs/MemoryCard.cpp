@@ -2,6 +2,12 @@
 #include "MemoryCard.h"
 
 #include <cerrno>
+#include <iterator>
+#include <fstream>
+#include <vector>
+#include <cctype>
+#include <ctime>
+#include <algorithm>
 
 namespace ps2_stubs
 {
@@ -551,6 +557,180 @@ namespace ps2_stubs
     {
         std::error_code ec;
         return std::filesystem::is_regular_file(getMcRootPath(port) / relative, ec) && !ec;
+    }
+
+    // TeKComps v1.0.12 (item 2): the game calls its save folder "may be corrupt"
+    // unless it holds exactly 8 files of 29,936 bytes (blank slots _N.del + profiles *.pun) besides icon.sys,
+    // BASLUS-20864vol and the icon. Answering YES then writes all 8 blanks again next to the profiles, so the folder
+    // fails at every start; a backup copied over the folder, a cloud-sync copy or a cut-short icon do the same. Before
+    // the game's first check: extra blanks and stray files are MOVED (never deleted) to recompdata\save-backups\
+    // card-repair-<time>, a missing blank is made from an identical one; a .pun (a player's profile) is never touched.
+    void tekCardRepair(int32_t port, const char *folder, uintmax_t slotSize, int slots, const char *icon, uintmax_t iconSize)
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path dir = getMcRootPath(port) / folder;
+        if (!fs::is_directory(dir, ec))
+            return;
+        auto lower = [](std::string t) { for (char &c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return t; };
+        auto blankNumber = [&](const std::string &name) -> int // "_3.del" -> 3, else -1
+        {
+            const std::string n = lower(name);
+            if (n.size() < 6 || n[0] != '_' || n.compare(n.size() - 4, 4, ".del") != 0)
+                return -1;
+            int v = 0;
+            for (size_t i = 1; i + 4 < n.size(); ++i)
+            {
+                if (!std::isdigit(static_cast<unsigned char>(n[i])) || v > 99)
+                    return -1;
+                v = v * 10 + (n[i] - '0');
+            }
+            return v;
+        };
+        std::vector<std::pair<int, fs::path>> blanks; // number, path
+        std::vector<fs::path> profiles, strays, badIcon;
+        int freed = 0; // the game's delete-a-profile option only takes the .pun off the name: that file is a free slot like _N.del
+        // the game counts every file but these three, compared with exact case
+        fs::directory_iterator it(dir, ec), end;
+        for (; !ec && it != end; it.increment(ec))
+        {
+            const fs::directory_entry &e = *it;
+            const std::string name = reinterpret_cast<const char *>(e.path().filename().u8string().c_str());
+            const std::string n = lower(name);
+            std::error_code fe;
+            if (!e.is_regular_file(fe))
+                continue;
+            const uintmax_t size = e.file_size(fe);
+            if (name == "icon.sys" || name == folder)
+                continue;
+            if (name == icon)
+            {
+                if (size != iconSize)
+                    badIcon.push_back(e.path()); // cut short: the check fails on it
+                continue;
+            }
+            if (n.size() > 4 && n.compare(n.size() - 4, 4, ".pun") == 0)
+            {
+                profiles.push_back(e.path());
+                continue;
+            }
+            if (const int b = blankNumber(name); b >= 0 && size == slotSize)
+            {
+                blanks.emplace_back(b, e.path());
+                continue;
+            }
+            if (size == slotSize && name.find('.') == std::string::npos)
+            {
+                ++freed;
+                continue;
+            }
+            strays.push_back(e.path());
+        }
+        if (ec)
+        {
+            std::cerr << "[MC] card check: could not read " << folder << " (" << ec.message() << "), left as it is" << std::endl;
+            return;
+        }
+        std::sort(blanks.begin(), blanks.end());
+        const int have = static_cast<int>(blanks.size() + profiles.size()) + freed;
+        std::vector<fs::path> move = badIcon;
+        size_t best = 0, bestCount = 0; // the most common blank
+        if (have != slots && !blanks.empty())
+        {
+            // A save writes the profile into an _N.del first and renames it after: if the game died in between, that
+            // file is a profile. Only blanks whose bytes are the same as the most common blank are moved.
+            auto readAll = [](const fs::path &f)
+            {
+                std::string data;
+                std::ifstream in(f, std::ios::binary);
+                data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                return data;
+            };
+            std::vector<std::string> bytes;
+            for (const auto &b : blanks)
+                bytes.push_back(readAll(b.second));
+            for (size_t i = 0; i < bytes.size(); ++i)
+            {
+                if (bytes[i].size() != slotSize) // cut short, or could not be read
+                    continue;
+                const size_t c = static_cast<size_t>(std::count(bytes.begin(), bytes.end(), bytes[i]));
+                if (c > bestCount)
+                    best = i, bestCount = c;
+            }
+            const std::string blank = bytes[best];
+            for (int i = static_cast<int>(blanks.size()) - 1, extra = have - slots; i >= 0 && extra > 0; --i)
+            {
+                if (bestCount < 2 || blank.size() != slotSize || bytes[static_cast<size_t>(i)] != blank)
+                    continue; // not a known blank: may hold a profile
+                move.push_back(blanks[static_cast<size_t>(i)].second); // highest number first
+                --extra;
+            }
+        }
+        int made = 0;
+        if (have < slots && !blanks.empty())
+        {
+            std::vector<bool> used(100, false);
+            for (const auto &[b, path] : blanks)
+                if (b < 100) used[static_cast<size_t>(b)] = true;
+            for (int need = slots - have, b = 0; need > 0 && b < 100; ++b)
+            {
+                if (used[static_cast<size_t>(b)])
+                    continue;
+                // a profile may use this number's file name? names differ (.pun), so _b.del is free
+                const fs::path to = dir / ("_" + std::to_string(b) + ".del");
+                if (fs::exists(to, ec))
+                    continue;
+                fs::copy_file(blanks[best].second, to, ec); // the most common one: another could hold a profile (see above)
+                if (!ec)
+                {
+                    ++made;
+                    --need;
+                    std::cerr << "[MC] card repair: made the missing blank slot _" << b << ".del" << std::endl;
+                }
+                else
+                {
+                    std::error_code re;
+                    fs::remove(to, re); // half a copy (full disk) would be counted as a slot
+                }
+            }
+        }
+        // The game counts any file name, so where slots are still missing, other files fill in for them: only as many are
+        // moved as leaves 8 (a card the game accepts now must not become one it calls corrupt).
+        const int others = static_cast<int>(strays.size());
+        const int moveOthers = std::clamp(have + made + others - slots, 0, others);
+        move.insert(move.end(), strays.begin(), strays.begin() + moveOthers);
+        if (move.empty())
+        {
+            if (made == 0)
+                std::cerr << "[MC] card check: " << folder << " has " << have << " of " << slots << " save slots"
+                          << (have == slots ? " (good)" : " (left as it is)") << std::endl;
+            return;
+        }
+        const std::time_t now = std::time(nullptr);
+        char stamp[32] = "now";
+        if (const std::tm *t = std::localtime(&now))
+            std::strftime(stamp, sizeof(stamp), "%Y-%m-%d-%H%M%S", t);
+        // recompdata\disc\mc0 -> recompdata\save-backups\card-repair-<time>
+        const fs::path keep = getMcRootPath(port).parent_path().parent_path() / "save-backups" / (std::string("card-repair-") + stamp + (port > 0 ? "-card" + std::to_string(port + 1) : ""));
+        fs::create_directories(keep, ec);
+        size_t moved = 0;
+        for (const fs::path &from : move)
+        {
+            fs::rename(from, keep / from.filename(), ec);
+            if (ec)
+            {
+                fs::copy_file(from, keep / from.filename(), ec);
+                if (!ec)
+                    fs::remove(from, ec);
+            }
+            if (!ec)
+                ++moved;
+            std::cerr << "[MC] card repair: moved " << reinterpret_cast<const char *>(from.filename().u8string().c_str())
+                      << (ec ? " FAILED: " + ec.message() : std::string(" to ") + reinterpret_cast<const char *>(keep.u8string().c_str()))
+                      << std::endl;
+        }
+        std::cerr << "[MC] card repair: " << folder << " had " << have << " save slots and " << others
+                  << " other file(s); made " << made << ", moved " << moved << " of " << move.size() << std::endl;
     }
 
     MemoryCardDebugSnapshot getMemoryCardDebugSnapshot()

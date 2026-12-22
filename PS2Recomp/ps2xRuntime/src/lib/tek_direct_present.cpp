@@ -1,5 +1,6 @@
 // TeKComps: direct present (see include/runtime/tek_direct_present.h).
 #include "runtime/tek_direct_present.h"
+#include "runtime/tek_live_settings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -8,7 +9,9 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -69,6 +72,100 @@ namespace tek_direct
             return e && *e && *e != '0';
         }();
         return on;
+    }
+
+#if defined(_WIN32)
+    namespace
+    {
+        // The window's screen's exact rate (59.94, not "59" or "60"); 0 = unknown
+        double screenHz(HWND window)
+        {
+            MONITORINFOEXW info{};
+            info.cbSize = sizeof(info);
+            if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info))
+                return 0.0;
+            for (int tries = 0; tries < 3; ++tries) // (the list can grow between the two calls)
+            {
+                UINT32 paths = 0, modes = 0;
+                if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS)
+                    break;
+                std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
+                std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
+                const LONG got = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(), nullptr);
+                if (got == ERROR_INSUFFICIENT_BUFFER)
+                    continue;
+                if (got != ERROR_SUCCESS)
+                    break;
+                double slowest = 0.0; // a copied desktop has two screens: the slower one
+                for (UINT32 i = 0; i < paths; ++i)
+                {
+                    DISPLAYCONFIG_SOURCE_DEVICE_NAME name{};
+                    name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                    name.header.size = sizeof(name);
+                    name.header.adapterId = path[i].sourceInfo.adapterId;
+                    name.header.id = path[i].sourceInfo.id;
+                    if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS || std::wcscmp(name.viewGdiDeviceName, info.szDevice) != 0)
+                        continue;
+                    const DISPLAYCONFIG_RATIONAL &r = path[i].targetInfo.refreshRate;
+                    const double hz = r.Denominator ? static_cast<double>(r.Numerator) / r.Denominator : 0.0;
+                    if (hz > 1.0 && (slowest == 0.0 || hz < slowest))
+                        slowest = hz;
+                }
+                if (slowest > 0.0)
+                    return slowest;
+                break;
+            }
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (!EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &dm) || dm.dmDisplayFrequency <= 1)
+                return 0.0;
+            const DWORD whole = dm.dmDisplayFrequency; // (59 = 59.94, cut to a whole number)
+            return whole == 59 ? 59.94 : whole == 119 ? 119.88 : static_cast<double>(whole);
+        }
+    }
+#endif
+
+#if defined(_WIN32)
+    namespace
+    {
+        HMONITOR s_fitted = nullptr; // the screen the clock was fitted to; null = PCSX2 doesn't wait for one
+        // the shortest vblank a screen keeps up with: a hair (0.03%) longer than its own
+        int screenMin(double hz) { return hz > 0.0 ? static_cast<int>(std::ceil(1000000.0 / hz * 1.0003)) : 0; }
+        double fitHz(HWND window)
+        {
+            const char *say = std::getenv("TEK_SCREEN_HZ"); // tests: the rate to act on, e.g. 59.94 on a faster screen
+            return say ? std::atof(say) : screenHz(window);
+        }
+    }
+#endif
+
+    void fitClock(void *parentHwnd)
+    {
+#if defined(_WIN32)
+        const char *sync = std::getenv("RRV_PCSX2_GS_VSYNC");
+        const char *off = std::getenv("TEK_VSYNC_FIT"); // tests: 0 = V-Sync as it is, whatever the screen
+        if (!sync || std::strcmp(sync, "0") == 0 || (off && *off == '0'))
+            return;
+        tek_live::Values &live = tek_live::values();
+        const int clock = live.clockHz.load(std::memory_order_relaxed);
+        const HWND window = static_cast<HWND>(parentHwnd);
+        const double hz = fitHz(window);
+        // 50 Hz, 30 Hz: waiting for it would run the game in slow motion. A saved 120 Hz clock on a 60 Hz screen is no reason
+        // to turn V-Sync off: the clock is held at the screen's rate (screenMinUs below), as when it's picked in F1.
+        if (hz > 0.0 && hz < std::min(clock, 60) * 0.985)
+        {
+            _putenv_s("RRV_PCSX2_GS_VSYNC", "0");
+            std::fprintf(stderr, "[direct] screen %.3f Hz is slower than the game (%d Hz): V-Sync off, or the game would run slow\n", hz, clock);
+            return;
+        }
+        // A faster screen: the clock stays as it is. 59.94 or 60.000: a hair slower, or the pictures pile up to a few frames
+        // of delay. And a faster clock picked in F1 later never goes past the screen.
+        s_fitted = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        live.screenMinUs.store(screenMin(hz), std::memory_order_relaxed);
+        std::fprintf(stderr, "[direct] screen %.3f Hz, game clock %d Hz: V-Sync on, the clock goes up to %.3f Hz\n", hz, clock, hz > 0.0 ? 1000000.0 / screenMin(hz) : 0.0);
+#else
+        (void)parentHwnd;
+#endif
     }
 
     bool createSurface(void *parentHwnd)
@@ -135,6 +232,15 @@ namespace tek_direct
             destroySurface();
             return;
         }
+        // the window went to another screen (F1, or dragged): PCSX2 waits for that one now
+        if (s_fitted)
+            if (const HMONITOR screen = MonitorFromWindow(s_parent, MONITOR_DEFAULTTONEAREST); screen != s_fitted)
+            {
+                s_fitted = screen;
+                const double hz = fitHz(s_parent);
+                tek_live::values().screenMinUs.store(screenMin(hz), std::memory_order_relaxed);
+                std::fprintf(stderr, "[direct] now on a %.3f Hz screen: the clock goes up to %.3f Hz\n", hz, hz > 0.0 ? 1000000.0 / screenMin(hz) : 0.0);
+            }
         RECT client{};
         GetClientRect(s_parent, &client);
         // raylib's screen and the client area can differ (DPI, a fullscreen switch in progress): scale to the client

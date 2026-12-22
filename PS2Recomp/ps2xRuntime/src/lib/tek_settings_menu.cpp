@@ -415,6 +415,14 @@ namespace tek_settings_menu
         // ---- reading the start values ---------------------------------------------------------------------------------
         void readStartValues()
         {
+            // v1.0.12 item 3: with Safe mode on, the rows Safe mode overrides show the player's saved value
+            // (ps2_host_settings keeps it as TEK_SAVED_<name>), not Safe mode's, so a change there sticks visibly.
+            auto saved = [](const char *name) -> const char *
+            {
+                const std::string key = std::string("TEK_SAVED_") + name;
+                const char *s = std::getenv(key.c_str());
+                return (s && *s) ? s : env(name);
+            };
             const ps2_host_settings::Settings &st = ps2_host_settings::get();
             StartValues &v = g_start;
             v.mode = st.mode == ps2_host_settings::WindowMode::Window ? 0 : 1;
@@ -435,22 +443,23 @@ namespace tek_settings_menu
             v.splash = !(env("TEK_SPLASH") && std::strcmp(env("TEK_SPLASH"), "0") == 0);
             v.skipIntro = env("TEK_SKIP_INTRO") && std::strcmp(env("TEK_SKIP_INTRO"), "0") != 0;
             v.clockHz = env("TEK_VBLANK_HZ") ? std::atoi(env("TEK_VBLANK_HZ")) : 60;
-            if (const char *r = env("TEK_PCSX2_RENDERER"))
+            if (const char *r = saved("TEK_PCSX2_RENDERER"))
                 v.backend = (std::strcmp(r, "vulkan") == 0 || std::atoi(r) == 3 || std::atoi(r) == 4) ? 1 : 0;
-            v.present = (env("TEK_DIRECT_PRESENT") && std::strcmp(env("TEK_DIRECT_PRESENT"), "0") != 0) ? 1 : 0;
-            v.resolution = env("TEK_PCSX2_SCALE") ? std::clamp(std::atoi(env("TEK_PCSX2_SCALE")), 2, 8) : 3;
-            v.hdTextures = !(env("TEK_HD_TEXTURES") && env("TEK_HD_TEXTURES")[0] == '0');
-            v.hdLevel = !(env("TEK_HD_LEVEL_TEXTURES") && env("TEK_HD_LEVEL_TEXTURES")[0] == '0');
+            v.present = (saved("TEK_DIRECT_PRESENT") && std::strcmp(saved("TEK_DIRECT_PRESENT"), "0") != 0) ? 1 : 0;
+            v.resolution = saved("TEK_PCSX2_SCALE") ? std::clamp(std::atoi(saved("TEK_PCSX2_SCALE")), 2, 8) : 3;
+            v.hdTextures = !(saved("TEK_HD_TEXTURES") && saved("TEK_HD_TEXTURES")[0] == '0');
+            v.hdLevel = !(saved("TEK_HD_LEVEL_TEXTURES") && saved("TEK_HD_LEVEL_TEXTURES")[0] == '0');
             if (const char *a = env("TEK_ACHIEVEMENT_SOUND"))
                 v.achievementSound = std::strcmp(a, "chime") == 0 ? 1 : (a[0] == '0' || std::strcmp(a, "off") == 0) ? 2 : 0;
             v.mouseLook = (env("TEK_MOUSE_LOOK") && std::strcmp(env("TEK_MOUSE_LOOK"), "stick") == 0) ? 1 : 0;
             v.keyboardPlayer = env("VENDETTA_KEYBOARD") ? std::clamp(std::atoi(env("VENDETTA_KEYBOARD")), 0, 4) : 1;
             v.pcButtonNames = !(env("TEK_PC_WORDS") && std::strcmp(env("TEK_PC_WORDS"), "0") == 0);
             auto on = [](const char *n) { const char *e = std::getenv(n); return e && *e && *e != '0'; };
-            v.output = on("TEK_VK_OUTPUT") ? 1 : 0;
-            v.fsr4 = on("TEK_FSR4");
+            auto onSaved = [&saved](const char *n) { const char *e = saved(n); return e && *e && *e != '0'; };
+            v.output = onSaved("TEK_VK_OUTPUT") ? 1 : 0;
+            v.fsr4 = onSaved("TEK_FSR4");
             v.fsrQuality = env("TEK_FSR4_QUALITY") ? std::clamp(std::atoi(env("TEK_FSR4_QUALITY")), 0, 4) : 0;
-            v.frameGen = on("TEK_FRAMEGEN");
+            v.frameGen = onSaved("TEK_FRAMEGEN");
             v.safeMode = on("TEK_SAFE_MODE_ON");
             v.contentVersion = tek_live::values().contentVersion.load();
             v.unlockExtras = tek_live::values().unlockExtras.load();
@@ -869,6 +878,13 @@ namespace tek_settings_menu
                 g_now.safeMode != g_start.safeMode);
             if (toggle("##safemode", &g_now.safeMode))
                 saveValue("graphics", "safe_mode", g_now.safeMode ? "true" : "false");
+            if (g_start.safeMode && g_now.safeMode)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, kAmber);
+                ImGui::TextWrapped("Safe mode is on: the game uses Direct3D 11, Copy, 2x and no HD right now. The settings below "
+                                   "are your saved ones: changes are kept and used when you turn Safe mode off.");
+                ImGui::PopStyleColor();
+            }
 
             row("Internal resolution", "How sharp the 3-D is: times the PS2's 640 x 448. Higher costs more each frame. For 5x and up set Picture path to Direct.",
                 g_now.resolution != g_start.resolution);

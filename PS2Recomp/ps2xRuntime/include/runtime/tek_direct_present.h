@@ -16,6 +16,9 @@ namespace tek_direct
     // ---- the window's thread ----
     // Makes the child window PCSX2 draws into (parent = the game window's HWND). False: copy mode stays.
     bool createSurface(void *parentHwnd);
+    // Before createSurface: V-Sync on this path blocks PCSX2, and through its queue the game. Reads the exact rate of the
+    // window's screen; a screen as fast as the game: the game clock follows it; a slower one: V-Sync stays off.
+    void fitClock(void *parentHwnd);
     // Each frame: the picture's place in raylib's screen coordinates (screenW x screenH), and whether it is seen.
     void place(float x, float y, float w, float h, float screenW, float screenH, bool show);
     void destroySurface();
